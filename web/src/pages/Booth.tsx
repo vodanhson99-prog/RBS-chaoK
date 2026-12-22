@@ -258,12 +258,12 @@ export default function Booth() {
             countdownEnd.current = null
             sequenceNextAt.current = null
           } else if (editorOpenRef.current) {
-            msg = 'Chỉnh ảnh rồi bấm XONG'
+            msg = 'Adjust photos, then press DONE'
             triggerRef.current.reset()
             countdownEnd.current = null
             sequenceNextAt.current = null
           } else if (shotsRef.current.length >= needed) {
-            msg = 'Bấm RETAKE để chụp lại'
+            msg = 'Press RETAKE to shoot again'
             triggerRef.current.reset()
             countdownEnd.current = null
             sequenceNextAt.current = null
@@ -561,7 +561,7 @@ export default function Booth() {
                   ))}
                 </ol>
               ) : (
-                <p className="side-note">1 shot · crop sau khi chụp</p>
+                <p className="side-note">1 shot · adjust crop after capture</p>
               )}
             </div>
           </section>

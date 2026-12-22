@@ -1,12 +1,6 @@
 import { useEffect, useRef, type PointerEvent as ReactPointerEvent } from 'react'
 import type { CropRect } from '../lib/geom'
-import {
-  MAX_CROP_ZOOM,
-  defaultCropRect,
-  panCropRect,
-  zoomCropRect,
-  type CapturedShot,
-} from '../lib/crop'
+import { defaultCropRect, panCropRect, type CapturedShot } from '../lib/crop'
 import type { Rect } from '../lib/overlay'
 import type { Template } from '../lib/templates'
 
@@ -56,9 +50,6 @@ export default function CropEditor({
   const srcH = activeShot?.source.height ?? 1
   const aspect = activeShot?.aspect ?? 1
   const base = defaultCropRect(srcW, srcH, aspect)
-  const zoom = activeCrop
-    ? Math.min(MAX_CROP_ZOOM, Math.max(1, base.w / activeCrop.w))
-    : 1
   const previewScale = Math.min(PREVIEW_MAX_W / overlay.width, PREVIEW_MAX_H / overlay.height)
   const previewW = Math.max(1, Math.round(overlay.width * previewScale))
   const previewH = Math.max(1, Math.round(overlay.height * previewScale))
@@ -76,12 +67,6 @@ export default function CropEditor({
     }
     cropRef.current = next
     onCropChange(activeIndex, next)
-  }
-
-  const applyZoom = (nextZoom: number) => {
-    const current = cropRef.current
-    if (!current || busy) return
-    updateCrop(zoomCropRect(current, base, nextZoom, srcW, srcH))
   }
 
   useEffect(() => {
@@ -199,11 +184,11 @@ export default function CropEditor({
       className="crop-overlay"
       role="dialog"
       aria-modal="true"
-      aria-label="Chỉnh ảnh trước khi ghép khung"
+      aria-label="Adjust photo before composing"
     >
       <div className="crop-dialog">
         <header className="crop-header">
-          <span>CHỈNH ẢNH</span>
+          <span>ADJUST PHOTO</span>
           <span>
             {activeIndex + 1}/{shots.length}
           </span>
@@ -219,7 +204,7 @@ export default function CropEditor({
                 onClick={() => onActiveIndexChange(i)}
                 disabled={busy}
               >
-                ẢNH {i + 1}
+                SHOT {i + 1}
               </button>
             ))}
           </div>
@@ -230,54 +215,23 @@ export default function CropEditor({
             <canvas
               ref={viewRef}
               className="crop-view"
-              aria-label="Vùng ảnh sẽ vào khung — kéo để di chuyển"
+              aria-label="Photo crop area — drag to reposition"
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
               onPointerCancel={handlePointerUp}
             />
-            <div className="crop-zoom">
-              <button
-                type="button"
-                className="crop-step"
-                aria-label="Thu nhỏ"
-                onClick={() => applyZoom(zoom - 0.25)}
-                disabled={busy || zoom <= 1}
-              >
-                −
-              </button>
-              <input
-                type="range"
-                min={1}
-                max={MAX_CROP_ZOOM}
-                step={0.01}
-                value={zoom}
-                disabled={busy}
-                aria-label="Độ phóng to"
-                onChange={(event) => applyZoom(Number(event.target.value))}
-              />
-              <button
-                type="button"
-                className="crop-step"
-                aria-label="Phóng to"
-                onClick={() => applyZoom(zoom + 0.25)}
-                disabled={busy || zoom >= MAX_CROP_ZOOM}
-              >
-                +
-              </button>
-              <span className="crop-zoom-value">{zoom.toFixed(2)}×</span>
-            </div>
-            <p className="crop-hint">Kéo ảnh để chọn vùng · Dùng thanh trượt để phóng to</p>
+            <p className="crop-hint">Drag the photo to choose which part goes in the frame</p>
           </div>
 
           <div className="crop-preview-panel">
-            <span className="crop-preview-label">THÀNH PHẨM</span>
+            <span className="crop-preview-label">FRAME PREVIEW</span>
             <canvas
               ref={previewRef}
               className="crop-preview"
               width={previewW}
               height={previewH}
-              aria-label="Xem trước ảnh trong khung"
+              aria-label="Frame preview"
             />
           </div>
         </div>
@@ -295,7 +249,7 @@ export default function CropEditor({
             onClick={() => updateCrop(base)}
             disabled={busy}
           >
-            ĐẶT LẠI
+            RESET
           </button>
           <button
             type="button"
@@ -303,7 +257,7 @@ export default function CropEditor({
             onClick={onClose}
             disabled={busy}
           >
-            HỦY
+            CLOSE
           </button>
           <button
             type="button"
@@ -311,7 +265,7 @@ export default function CropEditor({
             onClick={onDone}
             disabled={busy}
           >
-            {busy ? 'ĐANG LƯU…' : 'XONG — GHÉP KHUNG'}
+            {busy ? 'SAVING…' : 'DONE — COMPOSE'}
           </button>
         </div>
       </div>

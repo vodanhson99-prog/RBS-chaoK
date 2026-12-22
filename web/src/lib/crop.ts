@@ -1,7 +1,5 @@
 import { cropRectForAspect, type CropRect } from './geom'
 
-export const MAX_CROP_ZOOM = 3
-
 export type CapturedShot = {
   source: HTMLCanvasElement
   aspect: number
@@ -31,21 +29,6 @@ export function panCropRect(
   srcH: number,
 ): CropRect {
   return clampCropRect({ ...crop, x: crop.x + dx, y: crop.y + dy }, srcW, srcH)
-}
-
-export function zoomCropRect(
-  crop: CropRect,
-  base: CropRect,
-  zoom: number,
-  srcW: number,
-  srcH: number,
-): CropRect {
-  const z = Math.min(MAX_CROP_ZOOM, Math.max(1, Number.isFinite(zoom) ? zoom : 1))
-  const w = base.w / z
-  const h = base.h / z
-  const cx = crop.x + crop.w / 2
-  const cy = crop.y + crop.h / 2
-  return clampCropRect({ x: cx - w / 2, y: cy - h / 2, w, h }, srcW, srcH)
 }
 
 export function renderCrop(source: HTMLCanvasElement, crop: CropRect): HTMLCanvasElement {
