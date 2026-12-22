@@ -1,5 +1,32 @@
+import type { CropRect } from './geom'
 import type { TrackedHand } from './hands'
 import type { SEval } from './sPose'
+
+export function drawCropMask(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  rect: CropRect,
+): void {
+  const { x, y, w: rw, h: rh } = rect
+  ctx.save()
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.55)'
+  ctx.fillRect(0, 0, w, y)
+  ctx.fillRect(0, y + rh, w, Math.max(0, h - y - rh))
+  ctx.fillRect(0, y, x, rh)
+  ctx.fillRect(x + rw, y, Math.max(0, w - x - rw), rh)
+
+  const lineWidth = Math.max(2, Math.round(Math.min(w, h) / 360))
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)'
+  ctx.lineWidth = lineWidth
+  ctx.strokeRect(
+    x + lineWidth / 2,
+    y + lineWidth / 2,
+    Math.max(0, rw - lineWidth),
+    Math.max(0, rh - lineWidth),
+  )
+  ctx.restore()
+}
 
 export function drawBoothOverlay(
   ctx: CanvasRenderingContext2D,

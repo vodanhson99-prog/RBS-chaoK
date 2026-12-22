@@ -218,6 +218,60 @@ export function coverDraw(
   ctx.restore()
 }
 
+export function fitDraw(
+  ctx: CanvasRenderingContext2D,
+  img: CanvasImageSource,
+  dx: number,
+  dy: number,
+  dw: number,
+  dh: number,
+  radius = 0,
+): void {
+  ctx.save()
+  ctx.beginPath()
+  clipRoundedRect(ctx, dx, dy, dw, dh, radius)
+  ctx.clip()
+  ctx.drawImage(img, dx, dy, dw, dh)
+  ctx.restore()
+}
+
+export type CropRect = { x: number; y: number; w: number; h: number }
+
+export function cropRectForAspect(srcW: number, srcH: number, aspect: number): CropRect {
+  if (
+    !Number.isFinite(aspect) ||
+    aspect <= 0 ||
+    !Number.isFinite(srcW) ||
+    !Number.isFinite(srcH) ||
+    srcW <= 0 ||
+    srcH <= 0
+  ) {
+    return { x: 0, y: 0, w: srcW, h: srcH }
+  }
+
+  if (srcW / srcH > aspect) {
+    const w = Math.min(Math.max(Math.round(srcH * aspect), 1), srcW)
+    const x = Math.min(Math.max(Math.round((srcW - w) / 2), 0), srcW - w)
+    return { x, y: 0, w, h: srcH }
+  }
+
+  const h = Math.min(Math.max(Math.round(srcW / aspect), 1), srcH)
+  const y = Math.min(Math.max(Math.round((srcH - h) / 2), 0), srcH - h)
+  return { x: 0, y, w: srcW, h }
+}
+
+export function cropToAspect(source: HTMLCanvasElement, aspect: number): HTMLCanvasElement {
+  const rect = cropRectForAspect(source.width, source.height, aspect)
+  const out = document.createElement('canvas')
+  out.width = rect.w
+  out.height = rect.h
+  const ctx = out.getContext('2d')!
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(source, rect.x, rect.y, rect.w, rect.h, 0, 0, rect.w, rect.h)
+  return out
+}
+
 export function cropTo169(source: HTMLCanvasElement): HTMLCanvasElement {
   const out = document.createElement('canvas')
   out.width = OUTPUT_W

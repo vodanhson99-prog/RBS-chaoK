@@ -35,8 +35,8 @@ const ROBOTICS_BLUE_FOUR_SLOTS: TemplateSlot[] = [
 ]
 
 const ROBOTICS_GRAY_TWO_SLOTS: TemplateSlot[] = [
-  { x: 63 / 682, y: 102 / 1024, w: 561 / 682, h: 331 / 1024 },
-  { x: 63 / 682, y: 607 / 1024, w: 561 / 682, h: 330 / 1024 },
+  { x: 58 / 682, y: 99 / 1024, w: 566 / 682, h: 334 / 1024 },
+  { x: 58 / 682, y: 603 / 1024, w: 566 / 682, h: 335 / 1024 },
 ]
 
 const NAVY_FOUR_SLOTS: TemplateSlot[] = [
@@ -47,10 +47,10 @@ const NAVY_FOUR_SLOTS: TemplateSlot[] = [
 ]
 
 const ROBOTICS_NAVY_FOUR_SLOTS: TemplateSlot[] = [
-  { x: 32 / 344, y: 58 / 1024, w: 274 / 344, h: 230 / 1024 },
-  { x: 32 / 344, y: 294 / 1024, w: 274 / 344, h: 230 / 1024 },
-  { x: 32 / 344, y: 530 / 1024, w: 274 / 344, h: 230 / 1024 },
-  { x: 32 / 344, y: 765 / 1024, w: 274 / 344, h: 230 / 1024 },
+  { x: 29 / 344, y: 58 / 1024, w: 287 / 344, h: 229 / 1024 },
+  { x: 29 / 344, y: 294 / 1024, w: 287 / 344, h: 230 / 1024 },
+  { x: 29 / 344, y: 530 / 1024, w: 287 / 344, h: 230 / 1024 },
+  { x: 29 / 344, y: 767 / 1024, w: 287 / 344, h: 229 / 1024 },
 ]
 
 export const TEMPLATES: Template[] = [
@@ -76,7 +76,7 @@ export const TEMPLATES: Template[] = [
   },
   {
     id: 'my-team-six-strip',
-    name: 'My Team — 6 shot',
+    name: 'My Team — 4 shot',
     src: '/frames/my-team-six-strip.png',
     kind: 'strip',
     photoSlots: MY_TEAM_FOUR_SLOTS,

@@ -4,8 +4,10 @@ import { uploadSession } from '../lib/api'
 import { chooseDefaultCamera, listCameras, runCaptureLoop, startCamera, type CameraDevice } from '../lib/capture'
 import { applyOverlay } from '../lib/overlay'
 import { canvasToJpegBlob, composeStrip, loadTemplateAssets } from '../lib/compose'
-import { drawBoothOverlay } from '../lib/drawOverlay'
-import { cropTo169 } from '../lib/geom'
+import CropEditor from '../components/CropEditor'
+import { defaultCropRect, renderCrop, type CapturedShot } from '../lib/crop'
+import { drawBoothOverlay, drawCropMask } from '../lib/drawOverlay'
+import { cropRectForAspect, OUTPUT_H, OUTPUT_W, type CropRect } from '../lib/geom'
 import { CAPTURE_INTERVAL_SECONDS, COUNTDOWN_SECONDS, evaluateInvertedS, STrigger } from '../lib/sPose'
 import { nextTemplate, templateById } from '../lib/templates'
 
@@ -22,18 +24,25 @@ function drawStickerLayer(
   canvas: HTMLCanvasElement,
   items: Sticker[],
   images: Record<string, HTMLImageElement>,
+  sourceW = canvas.width,
+  sourceH = canvas.height,
+  crop: CropRect = { x: 0, y: 0, w: canvas.width, h: canvas.height },
 ) {
   const ctx = canvas.getContext('2d')
   if (!ctx) return
+  const scaleX = crop.w > 0 ? canvas.width / crop.w : 1
+  const scaleY = crop.h > 0 ? canvas.height / crop.h : 1
   for (const item of items) {
     const image = images[item.src]
     if (!image?.complete || !image.naturalWidth) continue
-    const width = canvas.width * item.width
+    const width = sourceW * item.width
     const height = width * (image.naturalHeight / image.naturalWidth)
+    const drawWidth = width * scaleX
+    const drawHeight = height * scaleY
     ctx.save()
-    ctx.translate(canvas.width * item.x, canvas.height * item.y)
+    ctx.translate((sourceW * item.x - crop.x) * scaleX, (sourceH * item.y - crop.y) * scaleY)
     ctx.rotate((item.rotation * Math.PI) / 180)
-    ctx.drawImage(image, -width / 2, -height / 2, width, height)
+    ctx.drawImage(image, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight)
     ctx.restore()
   }
 }
@@ -56,7 +65,7 @@ export default function Booth() {
   const stageRef = useRef<HTMLDivElement>(null)
   const stickerPanelRef = useRef<HTMLElement>(null)
   const triggerRef = useRef(new STrigger())
-  const shotsRef = useRef<HTMLCanvasElement[]>([])
+  const shotsRef = useRef<CapturedShot[]>([])
   const countdownEnd = useRef<number | null>(null)
   const lastCapture = useRef(0)
   const flashUntil = useRef(0)
@@ -65,6 +74,8 @@ export default function Booth() {
   const busyRef = useRef(false)
   const stickersRef = useRef<Sticker[]>([])
   const stickerImagesRef = useRef<Record<string, HTMLImageElement>>({})
+  const assetsRef = useRef<Awaited<ReturnType<typeof loadTemplateAssets>> | null>(null)
+  const editorOpenRef = useRef(false)
 
   const [stickers, setStickers] = useState<Sticker[]>([])
   const [cameras, setCameras] = useState<CameraDevice[]>([])
@@ -75,6 +86,9 @@ export default function Booth() {
   const [thumbs, setThumbs] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [count, setCount] = useState<number | null>(null)
+  const [editorOpen, setEditorOpen] = useState(false)
+  const [editorIndex, setEditorIndex] = useState(0)
+  const [crops, setCrops] = useState<CropRect[]>([])
   const statusRef = useRef(status)
   const countRef = useRef<number | null>(null)
 
@@ -94,7 +108,38 @@ export default function Booth() {
     setBusy(false)
     stickersRef.current = []
     setStickers([])
+    assetsRef.current = null
+    editorOpenRef.current = false
+    setEditorOpen(false)
+    setEditorIndex(0)
+    setCrops([])
   }, [template.id])
+
+  const finishUpload = async () => {
+    if (busyRef.current) return
+    busyRef.current = true
+    setBusy(true)
+    setError(null)
+    try {
+      const assets = await loadTemplateAssets(template)
+      const finalShots = shotsRef.current.map((shot, i) =>
+        renderCrop(shot.source, crops[i] ?? shot.crop),
+      )
+      const composed =
+        template.kind === 'strip'
+          ? composeStrip(finalShots, assets.overlay, assets.slots)
+          : applyOverlay(finalShots[0], assets.overlay)
+      const blob = await canvasToJpegBlob(composed)
+      const session = await uploadSession(blob)
+      editorOpenRef.current = false
+      setEditorOpen(false)
+      navigate(`/result/${session.token}`)
+    } catch (e) {
+      busyRef.current = false
+      setBusy(false)
+      setError(e instanceof Error ? e.message : 'Upload failed')
+    }
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -103,42 +148,47 @@ export default function Booth() {
     let stop: (() => void) | undefined
     let stream: MediaStream | undefined
 
-    const finishIfReady = async () => {
-      if (shotsRef.current.length < needed || busyRef.current) return
-      busyRef.current = true
-      setBusy(true)
-      try {
-        const assets = await loadTemplateAssets(template)
-        const composed =
-          template.kind === 'strip'
-            ? composeStrip(shotsRef.current, assets.overlay, assets.slots)
-            : applyOverlay(shotsRef.current[0], assets.overlay)
-        const blob = await canvasToJpegBlob(composed)
-        const session = await uploadSession(blob)
-        if (!cancelled) {
-          navigate(`/result/${session.token}`)
-        }
-      } catch (e) {
-        busyRef.current = false
-        setBusy(false)
-        setError(e instanceof Error ? e.message : 'Upload failed')
+    const currentAspect = () => {
+      const assets = assetsRef.current
+      if (!assets) return OUTPUT_W / OUTPUT_H
+      if (template.kind === 'strip') {
+        const index = Math.min(shotsRef.current.length, Math.max(0, assets.slots.length - 1))
+        const slot = assets.slots[index]
+        return slot && slot.h > 0 ? slot.w / slot.h : OUTPUT_W / OUTPUT_H
       }
+      return assets.overlay.width > 0 && assets.overlay.height > 0
+        ? assets.overlay.width / assets.overlay.height
+        : OUTPUT_W / OUTPUT_H
     }
 
     const snap = (frame: HTMLCanvasElement) => {
-      if (capturing.current || busyRef.current) return
+      if (
+        capturing.current ||
+        busyRef.current ||
+        editorOpenRef.current ||
+        shotsRef.current.length >= needed
+      ) {
+        return
+      }
       capturing.current = true
       const now = performance.now() / 1000
       lastCapture.current = now
       flashUntil.current = now + 0.25
       countdownEnd.current = null
       setCount(null)
-      const shot = cropTo169(frame)
-      drawStickerLayer(shot, stickersRef.current, stickerImagesRef.current)
-      shotsRef.current = [...shotsRef.current, shot]
+      const aspect = currentAspect()
+      const source = document.createElement('canvas')
+      source.width = frame.width
+      source.height = frame.height
+      const sourceCtx = source.getContext('2d')!
+      sourceCtx.drawImage(frame, 0, 0)
+      drawStickerLayer(source, stickersRef.current, stickerImagesRef.current)
+      const crop = defaultCropRect(source.width, source.height, aspect)
+      shotsRef.current = [...shotsRef.current, { source, aspect, crop }]
       const saved = shotsRef.current.length
       setShotCount(saved)
-      setThumbs((prev) => [...prev, shot.toDataURL('image/jpeg', 0.55)])
+      const preview = renderCrop(source, crop)
+      setThumbs((prev) => [...prev, preview.toDataURL('image/jpeg', 0.55)])
       if (template.kind === 'strip' && saved < needed) {
         sequenceNextAt.current = now + CAPTURE_INTERVAL_SECONDS
       } else {
@@ -146,7 +196,15 @@ export default function Booth() {
         triggerRef.current.reset()
       }
       capturing.current = false
-      void finishIfReady()
+      if (saved >= needed) {
+        editorOpenRef.current = true
+        setEditorIndex(0)
+        setCrops(shotsRef.current.map((shot) => shot.crop))
+        setEditorOpen(true)
+        countdownEnd.current = null
+        sequenceNextAt.current = null
+        setCount(null)
+      }
     }
 
     const refreshCameras = async () => {
@@ -172,7 +230,9 @@ export default function Booth() {
 
     ;(async () => {
       try {
-        await loadTemplateAssets(template)
+        const assets = await loadTemplateAssets(template)
+        if (cancelled) return
+        assetsRef.current = assets
         stream = await startCamera(video, selectedCameraId || undefined)
         if (cancelled) {
           stream.getTracks().forEach((t) => t.stop())
@@ -184,6 +244,8 @@ export default function Booth() {
           const ctx = overlay.getContext('2d')
           if (!ctx) return
           ctx.drawImage(frame, 0, 0)
+          const crop = cropRectForAspect(frame.width, frame.height, currentAspect())
+          drawCropMask(ctx, frame.width, frame.height, crop)
 
           const pose = evaluateInvertedS(hands, overlay.width, overlay.height)
           const inCooldown = now - lastCapture.current < 1.4
@@ -192,6 +254,16 @@ export default function Booth() {
 
           if (busyRef.current) {
             msg = 'Uploading…'
+            triggerRef.current.reset()
+            countdownEnd.current = null
+            sequenceNextAt.current = null
+          } else if (editorOpenRef.current) {
+            msg = 'Chỉnh ảnh rồi bấm XONG'
+            triggerRef.current.reset()
+            countdownEnd.current = null
+            sequenceNextAt.current = null
+          } else if (shotsRef.current.length >= needed) {
+            msg = 'Bấm RETAKE để chụp lại'
             triggerRef.current.reset()
             countdownEnd.current = null
             sequenceNextAt.current = null
@@ -260,6 +332,7 @@ export default function Booth() {
     })()
 
     const onKey = (ev: KeyboardEvent) => {
+      if (editorOpenRef.current) return
       if (ev.key === 'r' || ev.key === 'R') {
         triggerRef.current.reset()
         countdownEnd.current = null
@@ -353,8 +426,12 @@ export default function Booth() {
     setThumbs((prev) => prev.slice(0, -1))
     busyRef.current = false
     setBusy(false)
+    editorOpenRef.current = false
+    setEditorOpen(false)
     resetPose()
   }
+
+  const editorAssets = editorOpen ? assetsRef.current : null
 
   const hearts = Array.from({ length: needed }, (_, i) => i < shotCount)
 
@@ -484,7 +561,7 @@ export default function Booth() {
                   ))}
                 </ol>
               ) : (
-                <p className="side-note">1 shot · 16:9</p>
+                <p className="side-note">1 shot · crop sau khi chụp</p>
               )}
             </div>
           </section>
@@ -542,7 +619,28 @@ export default function Booth() {
         </aside>
       </div>
 
-      {error && <p className="error pixel-error">{error}</p>}
+      {editorOpen && editorAssets && (
+        <CropEditor
+          template={template}
+          shots={shotsRef.current}
+          crops={crops}
+          slots={editorAssets.slots}
+          overlay={editorAssets.overlay}
+          activeIndex={Math.min(editorIndex, Math.max(0, shotsRef.current.length - 1))}
+          busy={busy}
+          error={error}
+          onActiveIndexChange={setEditorIndex}
+          onCropChange={(index, crop) =>
+            setCrops((prev) => prev.map((item, i) => (i === index ? crop : item)))
+          }
+          onDone={() => void finishUpload()}
+          onClose={() => {
+            editorOpenRef.current = false
+            setEditorOpen(false)
+          }}
+        />
+      )}
+      {error && !editorOpen && <p className="error pixel-error">{error}</p>}
       <div className="cloud-band" aria-hidden="true" />
     </main>
   )

@@ -1,4 +1,4 @@
-import { coverDraw, MIN_OUTPUT_LONG_EDGE, warpQuad, type Pt } from './geom'
+import { fitDraw, MIN_OUTPUT_LONG_EDGE, warpQuad, type Pt } from './geom'
 import {
   applyOverlay,
   buildOverlayCanvas,
@@ -86,7 +86,7 @@ export function composeStrip(
   slots.forEach((slot, i) => {
     const shot = shots[i]
     if (!shot) return
-    coverDraw(ctx, shot, slot.x, slot.y, slot.w, slot.h, shot.width, shot.height, slot.radius)
+    fitDraw(ctx, shot, slot.x, slot.y, slot.w, slot.h, slot.radius)
   })
   ctx.drawImage(overlay, 0, 0)
   return out
