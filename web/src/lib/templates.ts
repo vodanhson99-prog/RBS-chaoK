@@ -55,28 +55,15 @@ const ROBOTICS_NAVY_FOUR_SLOTS: TemplateSlot[] = [
 
 export const TEMPLATES: Template[] = [
   {
-    id: 'blue',
-    name: 'Navy 16:9',
-    src: '/frames/blueframe.png',
-    kind: 'single',
-  },
-  {
-    id: 'red',
-    name: 'Maroon 16:9',
-    src: '/frames/redframe.png',
-    kind: 'single',
-  },
-  {
-    id: 'robotics-soc-son',
-    name: 'Robotics Soc Son',
-    src: '/frames/robotics-soc-son.png',
-    kind: 'single',
-    photoArea: { x: 0.025, y: 0.045, w: 0.95, h: 0.707 },
-    photoAreaMode: 'dark',
+    id: 'rbs-k42-six', name: 'RBS K42', src: '/frames/rbs-k42-six.png', kind: 'strip',
+    photoSlots: [97, 369, 643].flatMap((y, row) => [25, 318].map((x, col) => ({
+      x: x / 589, y: y / 1024, w: (col ? 233 : 235) / 589, h: (row === 1 ? 248 : 246) / 1024,
+    }))),
+    photoSlotMode: 'cutout',
   },
   {
     id: 'my-team-six-strip',
-    name: 'My Team — 4 shot',
+    name: 'My Team',
     src: '/frames/my-team-six-strip.png',
     kind: 'strip',
     photoSlots: MY_TEAM_FOUR_SLOTS,
@@ -84,7 +71,7 @@ export const TEMPLATES: Template[] = [
   },
   {
     id: 'robotics-four-blue',
-    name: 'Robotics 2026 — Blue 4 shot',
+    name: 'Robotics 2026 · Xanh',
     src: '/frames/robotics-four-blue.png',
     kind: 'strip',
     photoSlots: ROBOTICS_BLUE_FOUR_SLOTS,
@@ -92,7 +79,7 @@ export const TEMPLATES: Template[] = [
   },
   {
     id: 'robotics-two-gray',
-    name: 'Robotics Soc Son — Gray 2 shot',
+    name: 'Robotics Sóc Sơn · Bạc',
     src: '/frames/robotics-two-gray.png',
     kind: 'strip',
     photoSlots: ROBOTICS_GRAY_TWO_SLOTS,
@@ -100,7 +87,7 @@ export const TEMPLATES: Template[] = [
   },
   {
     id: 'robotics-four-navy',
-    name: 'Robotics Soc Son — Navy 4 shot',
+    name: 'Robotics Sóc Sơn · Hải quân',
     src: '/frames/robotics-four-navy.png',
     kind: 'strip',
     photoSlots: ROBOTICS_NAVY_FOUR_SLOTS,
@@ -108,7 +95,7 @@ export const TEMPLATES: Template[] = [
   },
   {
     id: 'navy-four-strip',
-    name: 'Navy Night — 4 shot',
+    name: 'Navy Night',
     src: '/frames/navy-four-strip.png',
     kind: 'strip',
     photoSlots: NAVY_FOUR_SLOTS,

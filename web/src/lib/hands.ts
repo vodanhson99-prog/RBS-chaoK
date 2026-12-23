@@ -4,11 +4,8 @@ import type { Pt } from './geom'
 const INDEX_TIP = 8
 const TIPS = [8, 12, 16, 20]
 const PALM = [0, 5, 9, 13, 17]
-const WASM = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.0.1/wasm'
-const MODEL =
-  'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'
-
-let landmarker: HandLandmarker | null = null
+const WASM = '/hand-runtime/wasm'
+const MODEL = '/hand-runtime/hand_landmarker.task'
 
 export type TrackedHand = {
   label: string
@@ -19,7 +16,6 @@ export type TrackedHand = {
 }
 
 export async function createHandLandmarker(): Promise<HandLandmarker> {
-  if (landmarker) return landmarker
   const vision = await FilesetResolver.forVisionTasks(WASM)
   const options = {
     runningMode: 'VIDEO' as const,
@@ -29,17 +25,16 @@ export async function createHandLandmarker(): Promise<HandLandmarker> {
     minTrackingConfidence: 0.5,
   }
   try {
-    landmarker = await HandLandmarker.createFromOptions(vision, {
+    return await HandLandmarker.createFromOptions(vision, {
       ...options,
       baseOptions: { modelAssetPath: MODEL, delegate: 'GPU' },
     })
   } catch {
-    landmarker = await HandLandmarker.createFromOptions(vision, {
+    return await HandLandmarker.createFromOptions(vision, {
       ...options,
       baseOptions: { modelAssetPath: MODEL, delegate: 'CPU' },
     })
   }
-  return landmarker
 }
 
 function mean(pts: Pt[]): Pt {

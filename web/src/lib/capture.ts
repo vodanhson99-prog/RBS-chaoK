@@ -1,103 +1,114 @@
-import { HandLandmarker } from '@mediapipe/tasks-vision'
-import { createHandLandmarker, getTrackedHands, type TrackedHand } from './hands'
+import { cropRectForAspect } from './geom'
+import type { TrackedHand } from './hands'
+import { CAPTURE_INTERVAL_SECONDS, COUNTDOWN_SECONDS } from './sPose'
 
-export type FrameInfo = {
-  hands: TrackedHand[]
-  now: number
-  frame: HTMLCanvasElement
-}
+type Slot = { w: number; h: number }
 
-export type CameraDevice = {
-  deviceId: string
-  label: string
-}
-
-const PREFERRED_CAMERA_LABEL = 'nikon webcam utility'
-
-export function chooseDefaultCamera(cameras: CameraDevice[], activeDeviceId?: string): CameraDevice | undefined {
-  return cameras.find((camera) => camera.label.toLowerCase().includes(PREFERRED_CAMERA_LABEL))
-    ?? cameras.find((camera) => camera.deviceId === activeDeviceId)
-    ?? cameras[0]
-}
-
-export async function listCameras(): Promise<CameraDevice[]> {
-  const devices = await navigator.mediaDevices.enumerateDevices()
-  return devices
-    .filter((device) => device.kind === 'videoinput')
-    .map((device, index) => ({
-      deviceId: device.deviceId,
-      label: device.label || `Camera ${index + 1}`,
-    }))
-}
-
-export async function startCamera(
-  video: HTMLVideoElement,
-  deviceId?: string,
-): Promise<MediaStream> {
-  const videoConstraints: MediaTrackConstraints = {
-    width: { ideal: 1920 },
-    height: { ideal: 1080 },
-    aspectRatio: { ideal: 16 / 9 },
-    ...(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: 'user' }),
+// Destination depends on later selection. The bright region fits *every* slot.
+export function safeFraming(width: number, height: number, slots: Slot[]) {
+  let left = 0, top = 0, right = width, bottom = height
+  for (const slot of slots) {
+    const crop = cropRectForAspect(width, height, slot.w / slot.h)
+    left = Math.max(left, crop.x)
+    top = Math.max(top, crop.y)
+    right = Math.min(right, crop.x + crop.w)
+    bottom = Math.min(bottom, crop.y + crop.h)
   }
+  return { x: left, y: top, w: right - left, h: bottom - top }
+}
+
+export class CaptureSeries {
+  readonly total: number
+  taken = 0
+  started = false
+  private next: number | null = null
+
+  constructor(slots: number) { this.total = slots * 2 }
+
+  start(now: number) {
+    if (this.started) return false
+    this.started = true
+    this.next = now + COUNTDOWN_SECONDS
+    return true
+  }
+
+  countdown(now: number) {
+    return this.next === null ? null : Math.max(1, Math.ceil(this.next - now))
+  }
+
+  takeIfDue(now: number) {
+    if (this.next === null || now < this.next) return false
+    this.taken++
+    this.next = this.taken === this.total ? null : now + CAPTURE_INTERVAL_SECONDS
+    return true
+  }
+}
+
+export async function startCamera(video: HTMLVideoElement, signal: AbortSignal, deviceId = '') {
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: false,
-    video: videoConstraints,
+    video: { width: { ideal: 1920 }, height: { ideal: 1080 },
+      ...(deviceId ? { deviceId: { ideal: deviceId } } : { facingMode: 'user' }),
+    },
   })
-  video.srcObject = stream
-  await video.play()
-  return stream
+  const release = () => {
+    stream.getTracks().forEach(track => track.stop())
+    if (video.srcObject === stream) video.srcObject = null
+  }
+  try {
+    signal.throwIfAborted()
+    signal.addEventListener('abort', release, { once: true })
+    video.srcObject = stream
+    await video.play()
+    signal.throwIfAborted()
+    return stream
+  } catch (error) {
+    signal.removeEventListener('abort', release)
+    release()
+    throw error
+  }
 }
 
-export function snapshotMirrored(video: HTMLVideoElement): HTMLCanvasElement {
-  const c = document.createElement('canvas')
-  c.width = video.videoWidth
-  c.height = video.videoHeight
-  const ctx = c.getContext('2d')!
-  ctx.translate(c.width, 0)
-  ctx.scale(-1, 1)
-  ctx.drawImage(video, 0, 0)
-  return c
-}
+type FrameInfo = { frame: HTMLCanvasElement; hands: TrackedHand[]; now: number }
+export type GestureStatus = 'loading' | 'available' | 'unavailable'
 
-export async function runCaptureLoop(
-  video: HTMLVideoElement,
-  overlay: HTMLCanvasElement,
-  onFrame: (info: FrameInfo) => void,
-): Promise<() => void> {
-  const landmarker: HandLandmarker = await createHandLandmarker()
-  const work = document.createElement('canvas')
-  let running = true
-  let lastTs = -1
+export function runCaptureLoop(video: HTMLVideoElement, signal: AbortSignal,
+  trackHands: () => boolean, onGesture: (status: GestureStatus) => void,
+  onFrame: (info: FrameInfo) => void, onError: () => void) {
+  const frame = document.createElement('canvas')
+  const ctx = frame.getContext('2d')!
+  let detector: Awaited<ReturnType<typeof import('./hands')['createHandLandmarker']>> | undefined
+  let detect: ((now: number) => TrackedHand[]) | undefined
+  let raf = 0, lastTime = -1
 
-  const tick = () => {
-    if (!running) return
-    if (video.readyState >= 2 && video.videoWidth) {
-      work.width = video.videoWidth
-      work.height = video.videoHeight
-      const wctx = work.getContext('2d')!
-      wctx.setTransform(-1, 0, 0, 1, work.width, 0)
-      wctx.drawImage(video, 0, 0)
-      wctx.setTransform(1, 0, 0, 1, 0, 0)
+  // Never gate the camera on a model or WASM download.
+  void import('./hands').then(async ({ createHandLandmarker, getTrackedHands }) => {
+    if (signal.aborted) return
+    const model = await createHandLandmarker()
+    if (signal.aborted) { model.close(); return }
+    detector = model
+    detect = now => getTrackedHands(model.detectForVideo(frame, now), frame.width, frame.height)
+    onGesture('available')
+  }).catch(() => { if (!signal.aborted) onGesture('unavailable') })
 
-      const now = performance.now()
-      const ts = Math.max(now, lastTs + 1)
-      lastTs = ts
-      const result = landmarker.detectForVideo(work, ts)
-      const hands = getTrackedHands(result, work.width, work.height)
-
-      overlay.width = work.width
-      overlay.height = work.height
-      onFrame({
-        hands,
-        now: now / 1000,
-        frame: work,
-      })
-    }
-    requestAnimationFrame(tick)
+  const tick = (now: number) => {
+    if (signal.aborted) return
+    try {
+      if (video.readyState >= 2 && video.videoWidth && video.currentTime !== lastTime) {
+        lastTime = video.currentTime
+        if (frame.width !== video.videoWidth) frame.width = video.videoWidth
+        if (frame.height !== video.videoHeight) frame.height = video.videoHeight
+        ctx.setTransform(-1, 0, 0, 1, frame.width, 0)
+        ctx.drawImage(video, 0, 0)
+        let hands: TrackedHand[] = []
+        if (detect && trackHands()) {
+          try { hands = detect(now) } catch { detect = undefined; onGesture('unavailable') }
+        }
+        onFrame({ frame, hands, now: now / 1000 })
+      }
+      if (!signal.aborted) raf = requestAnimationFrame(tick)
+    } catch { onError() }
   }
-  requestAnimationFrame(tick)
-  return () => {
-    running = false
-  }
+  signal.addEventListener('abort', () => { cancelAnimationFrame(raf); detector?.close() }, { once: true })
+  raf = requestAnimationFrame(tick)
 }

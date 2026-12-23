@@ -1,258 +1,68 @@
 import { useEffect, useState } from 'react'
-import { Link, useLocation, useParams } from 'react-router-dom'
+import { Link, useParams } from 'react-router-dom'
 import QRCode from 'qrcode'
-import { fetchSession, requestPrint, sessionImageUrl, shareOrigin } from '../lib/api'
-
-type PrintState = 'idle' | 'form' | 'pin' | 'pending' | 'printing' | 'done' | 'error'
+import { ResultEditorAction } from '../components/ShotSelection'
+import { requestPrint, shareOrigin } from '../lib/api'
+import { pickupSettings } from '../lib/pickupSettings'
+import { usePickupPhoto } from '../lib/usePickupPhoto'
+import './result-redesign.css'
 
 export default function Result() {
   const { token = '' } = useParams()
-  const loc = useLocation() as { state?: { preview?: string } }
-  const [qr, setQr] = useState<string>('')
-  const [shareUrl, setShareUrl] = useState('')
-  const [copied, setCopied] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const preview = loc.state?.preview
+  return <BoothPickup key={token} token={token} />
+}
 
-  const [printState, setPrintState] = useState<PrintState>('idle')
-  const [customerName, setCustomerName] = useState('')
+function BoothPickup({ token }: { token: string }) {
+  const [attempt, retry] = useState(0)
+  const [revision, setRevision] = useState(0)
+  const src = usePickupPhoto(token, revision + attempt)
+  const [share, setShare] = useState<{ url: string; qr: string; printingEnabled: boolean } | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [printing, setPrinting] = useState(false)
+  const [sent, setSent] = useState(false)
+  const [name, setName] = useState('')
   const [pin, setPin] = useState('')
-  const [pinError, setPinError] = useState('')
-  const [printMsg, setPrintMsg] = useState('')
-  const [printFile, setPrintFile] = useState('')
-
+  const [printError, setPrintError] = useState('')
   useEffect(() => {
-    let alive = true
+    let current = true
+    setFailed(false)
     ;(async () => {
-      try {
-        await fetchSession(token)
-        const origin = await shareOrigin()
-        const url = `${origin}/p/${token}`
-        const dataUrl = await QRCode.toDataURL(url, { width: 360, margin: 1 })
-        if (!alive) return
-        setShareUrl(url)
-        setQr(dataUrl)
-      } catch (e) {
-        if (alive) setError(e instanceof Error ? e.message : 'Could not load session')
-      }
-    })()
-    return () => {
-      alive = false
-    }
-  }, [token])
+      const settings = await pickupSettings()
+      const url = `${await shareOrigin(settings)}/p/${encodeURIComponent(token)}`
+      const qr = await QRCode.toDataURL(url, { width: 384, margin: 4 })
+      if (current) setShare({ url, qr, printingEnabled: settings.printingEnabled === true })
+    })().catch(() => { if (current) setFailed(true) })
+    return () => { current = false }
+  }, [token, attempt])
 
-  const handleConfirmPrint = async () => {
-    if (!customerName.trim()) return
-    setPin('')
-    setPinError('')
-    setPrintState('pin')
-  }
-
-  const handlePinSubmit = async () => {
-    if (pin !== '090909') {
-      setPinError('Incorrect PIN')
-      return
-    }
-    setPrintState('printing')
-    setPrintMsg('')
-    try {
-      const result = await requestPrint(token, customerName.trim())
-      setPrintState('done')
-      setPrintFile(result.file || '')
-      setPrintMsg('Print request sent successfully!')
-    } catch (e) {
-      setPrintState('error')
-      setPrintMsg(e instanceof Error ? e.message : 'Print failed')
-    }
-  }
-
-  return (
-    <main className="booth-pixel result-pixel">
-      <div className="sky-deco" aria-hidden="true" />
-      <header className="booth-hero">
-        <h1 className="pixel-title">SCAN TO KEEP IT</h1>
-      </header>
-
-      <div className="booth-layout">
-        <section className="win main-win">
-          <header className="win-bar">
-            <span>YOUR PRINT</span>
-            <span className="win-dots" aria-hidden="true">
-              <i />
-              <i />
-              <i />
-            </span>
-          </header>
-          <div className="win-body">
-            <div className="preview-stage print-pair">
-              <img
-                className="preview lean-left"
-                src={preview || sessionImageUrl(token)}
-                alt="Your photobooth print"
-              />
-              <img
-                className="preview lean-right"
-                src={preview || sessionImageUrl(token)}
-                alt=""
-                aria-hidden="true"
-              />
-            </div>
-          </div>
-        </section>
-
-        <aside className="booth-side">
-          <section className="win">
-            <header className="win-bar">Download QR Code</header>
-            <div className="win-body qr-pane">
-              {qr ? <img src={qr} alt="QR code" /> : <p className="side-note">Making QR…</p>}
-              <p className="url">{shareUrl || '…'}</p>
-            </div>
-          </section>
-
-          {/* Print / Payment panel */}
-          <section className="win print-panel">
-            <header className="win-bar">Print</header>
-            <div className="win-body">
-              {printState === 'idle' && (
-                <button
-                  type="button"
-                  className="px-btn start full-w"
-                  onClick={() => setPrintState('form')}
-                >
-                  Print
-                </button>
-              )}
-
-              {(printState === 'form' || printState === 'pending') && (
-                <div className="print-form">
-                  <img
-                    className="payment-qr"
-                    src="/payment-qr.png"
-                    alt="Payment QR code"
-                  />
-                  <p className="side-note" style={{ textAlign: 'center', margin: '8px 0' }}>
-SCAN TO PAY FOR PRINTING
-                  </p>
-                  <input
-                    className="print-name-input"
-                    type="text"
-                    placeholder="Enter customer name..."
-                    value={customerName}
-                    onChange={(e) => setCustomerName(e.target.value)}
-                    maxLength={60}
-                  />
-                  <button
-                    type="button"
-                    className="px-btn start full-w"
-                    disabled={!customerName.trim()}
-                    onClick={handleConfirmPrint}
-                  >
-                    CONFIRM PAYMENT & PRINT
-                  </button>
-                  <button
-                    type="button"
-                    className="px-btn stop full-w"
-                    onClick={() => { setPrintState('idle'); setCustomerName('') }}
-                  >
-                    CANCEL
-                  </button>
-                </div>
-              )}
-
-              {printState === 'pin' && (
-                <div className="print-form">
-                  <p className="side-note" style={{ textAlign: 'center' }}>
-                    ENTER STAFF PIN TO PRINT
-                  </p>
-                  <input
-                    className="print-name-input"
-                    type="password"
-                    inputMode="numeric"
-                    placeholder="Enter PIN..."
-                    value={pin}
-                    onChange={(e) => { setPin(e.target.value); setPinError('') }}
-                    maxLength={6}
-                    autoFocus
-                  />
-                  {pinError && <p className="side-note print-error">{pinError}</p>}
-                  <button
-                    type="button"
-                    className="px-btn start full-w"
-                    disabled={pin.length !== 6}
-                    onClick={handlePinSubmit}
-                  >
-                    VERIFY & PRINT
-                  </button>
-                  <button
-                    type="button"
-                    className="px-btn stop full-w"
-                    onClick={() => { setPrintState('form'); setPin(''); setPinError('') }}
-                  >
-                    BACK
-                  </button>
-                </div>
-              )}
-
-              {printState === 'printing' && (
-                <p className="side-note" style={{ textAlign: 'center' }}>PRINTING...</p>
-              )}
-
-              {printState === 'done' && (
-                <div className="print-done">
-                  <p className="side-note print-success">{printMsg}</p>
-                  {printFile && <p className="url">{printFile}</p>}
-                  <button
-                    type="button"
-                    className="px-btn pause full-w"
-                    onClick={() => { setPrintState('idle'); setCustomerName(''); setPrintMsg('') }}
-                  >
-                    PRINT ANOTHER
-                  </button>
-                </div>
-              )}
-
-              {printState === 'error' && (
-                <div className="print-done">
-                  <p className="side-note print-error">{printMsg}</p>
-                  <button
-                    type="button"
-                    className="px-btn pause full-w"
-                    onClick={() => setPrintState('form')}
-                  >
-                    TRY AGAIN
-                  </button>
-                </div>
-              )}
-            </div>
-          </section>
-
-          <section className="win">
-            <header className="win-bar">ACTIONS</header>
-            <div className="win-body result-actions">
-              <button
-                type="button"
-                className="px-btn start"
-                disabled={!shareUrl}
-                onClick={async () => {
-                  await navigator.clipboard.writeText(shareUrl)
-                  setCopied(true)
-                }}
-              >
-                {copied ? 'COPIED' : 'COPY LINK'}
-              </button>
-              <Link className="px-btn pause" to={`/p/${token}`}>
-                DOWNLOAD
-              </Link>
-              <Link className="px-btn stop" to="/">
-                NEW SESSION
-              </Link>
-            </div>
-          </section>
-        </aside>
+  return <main className="pickup">
+    <header><strong>RBS Photobooth</strong><Link to="/" replace>Kết thúc lượt</Link></header>
+    <section className="pickup-grid">
+      {src && <img className="finished-strip" src={src} alt="Ảnh ghép của bạn" />}
+      <div className="pickup-tools"><h1>Quét để nhận ảnh</h1>
+        {failed || src === null ? <p role="alert">{failed ? 'Chưa tạo được liên kết cho điện thoại. Kiểm tra địa chỉ công khai hoặc kết nối mạng của laptop.' : 'Chưa tải được ảnh hoặc liên kết đã hết hạn.'} <button onClick={() => { setShare(null); retry(x => x+1) }}>Thử lại</button></p>
+        : !share || !src ? <p role="status">Đang chuẩn bị ảnh và mã QR…</p> : <>
+          <img className="pickup-qr" src={share.qr} alt="Mã QR để tải ảnh về điện thoại" />
+          <p>Mở camera điện thoại và hướng vào mã QR. Ảnh được giữ 48 giờ.</p>
+          <p><a href={share.url} target="_blank" rel="noreferrer">Mở liên kết nhận ảnh (tab mới)</a></p>
+          <ResultEditorAction token={token} onSaved={() => setRevision(n => n+1)} />
+          {share.printingEnabled && <details className="pickup-print"><summary>In ảnh</summary>
+            {sent ? <p role="status">Đã gửi yêu cầu in.</p> : <form onSubmit={async e => {
+              e.preventDefault(); if (printing || !name.trim() || !pin) return
+              setPrinting(true); setPrintError('')
+              try { await requestPrint(token,name.trim(),pin); setSent(true); setPin('') }
+              catch { setPrintError('Chưa gửi được lệnh in. Nhờ nhân viên kiểm tra mã PIN và máy in.') }
+              finally { setPrinting(false) }
+            }}>
+              <p>Quét mã thanh toán, sau đó nhờ nhân viên xác nhận.</p><img src="/payment-qr.png" alt="Mã thanh toán tiền in, không phải mã nhận ảnh" />
+              <label>Tên nhận ảnh<input required value={name} maxLength={60} onChange={e => setName(e.target.value)} /></label>
+              <label>PIN nhân viên<input required type="password" autoComplete="off" value={pin} onChange={e => setPin(e.target.value)} /></label>
+              {printError && <p role="alert">{printError}</p>}
+              <button disabled={printing}>{printing ? 'Đang gửi…' : 'Xác nhận đã thanh toán và in'}</button>
+            </form>}
+          </details>}
+        </>}
       </div>
-
-      {error && <p className="error pixel-error">{error}</p>}
-      <div className="cloud-band" aria-hidden="true" />
-    </main>
-  )
+    </section>
+  </main>
 }
