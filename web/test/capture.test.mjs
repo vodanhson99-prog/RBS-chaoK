@@ -14,10 +14,16 @@ for (const [slots, total] of [[2, 4], [4, 8], [6, 12]]) {
     assert.equal(series.countdown(101.1), 4)
     assert.equal(series.takeIfDue(104.99), false)
     for (let i = 0; i < total; i++) {
-      const now = 105 + 3 * i
+      const now = 105 + 15 * i
       assert.equal(series.takeIfDue(now), true)
       assert.equal(series.takeIfDue(now), false)
       assert.equal(series.start(now), false)
+      if (i === 0) {
+        assert.equal(series.countdown(106), 14)
+        assert.equal(series.countdown(119.9), 1)
+        assert.equal(series.takeIfDue(119.99), false)
+      }
+      if (i < total - 1) assert.equal(series.countdown(now), 15)
     }
     assert.equal(series.takeIfDue(10000), false)
     assert.equal(series.countdown(10000), null)
