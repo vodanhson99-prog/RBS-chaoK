@@ -5,6 +5,7 @@ import { ResultEditorAction } from '../components/ShotSelection'
 import { requestPrint, shareOrigin } from '../lib/api'
 import { pickupSettings } from '../lib/pickupSettings'
 import { usePickupPhoto } from '../lib/usePickupPhoto'
+import TetBackdrop from '../components/TetBackdrop'
 import './result-redesign.css'
 
 export default function Result() {
@@ -36,6 +37,7 @@ function BoothPickup({ token }: { token: string }) {
   }, [token, attempt])
 
   return <main className="pickup">
+    <TetBackdrop />
     <header><strong>RBS Photobooth</strong><Link to="/" replace>Kết thúc lượt</Link></header>
     <section className="pickup-grid">
       {src && <img className="finished-strip" src={src} alt="Ảnh ghép của bạn" />}

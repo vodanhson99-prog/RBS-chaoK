@@ -8,6 +8,7 @@ import { assignSlots, toggleShot } from '../lib/shotSelection'
 import CropEditor from './CropEditor'
 import { encodeFrame, frameSlots, type FrameAssets, type EditedShot } from '../lib/photoFrame'
 import FramePreview from './FramePreview'
+import TetBackdrop from './TetBackdrop'
 import './shot-selection.css'
 
 type Draft = { token: string; editKey: string; assets: FrameAssets; shots: EditedShot[] }
@@ -85,6 +86,7 @@ export default function ShotSelection({ template, shots }: {template: Template; 
     }
   }
   return <main className="photo-selection">
+    <TetBackdrop />
     <header className="photo-selection-header"><strong>RBS Photobooth</strong><span>Chụp ảnh / <b>Chọn ảnh</b> / Nhận ảnh</span></header>
     <div className="photo-contact-sheet">
       <section aria-labelledby="pick-heading"><h1 id="pick-heading">Chọn {limit} trong {shots.length} ảnh</h1>

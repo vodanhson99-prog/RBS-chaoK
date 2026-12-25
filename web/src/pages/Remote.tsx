@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import QRCode from 'qrcode'
 import { shareOrigin } from '../lib/api'
 import { BOOTH_KEY, PHONE_KEY, remoteCall, stored } from '../lib/useBoothRemote'
+import TetBackdrop from '../components/TetBackdrop'
 import './remote.css'
 
 const forbidden = (err: unknown) => err instanceof Error && err.message === '403'
@@ -123,7 +124,7 @@ export default function Remote() {
   }
   const hint = message || (!phone ? 'Quét mã ghép điện thoại CLB trên laptop để dùng nút Chụp.' :
     status.state === 'ready' ? 'Bấm Chụp để bắt đầu một loạt ảnh.' : status.state === 'busy' ? 'Nhìn camera laptop' : 'Chờ camera laptop. Chọn khung trên laptop để bắt đầu.')
-  return <main className="remote-phone"><div className="remote-handset">
+  return <main className="remote-phone"><TetBackdrop /><div className="remote-handset">
     <h1>Điều khiển chụp ảnh</h1>
     <button type="button" className="remote-shutter" disabled={!phone || status.state !== 'ready'} onClick={shoot}>
       <svg aria-hidden="true" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M3 7h4l2-3h6l2 3h4v13H3z" strokeLinejoin="round"/><circle cx="12" cy="13" r="3.5"/></svg>Chụp

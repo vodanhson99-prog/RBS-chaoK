@@ -3,11 +3,13 @@ import { Link } from 'react-router-dom'
 import { TEMPLATES } from '../lib/templates'
 import { clearPhotoDraft } from '../components/ShotSelection'
 import { RemotePairing } from './Remote'
+import TetBackdrop from '../components/TetBackdrop'
 import './home-redesign.css'
 
 export default function Home() {
   useEffect(() => { clearPhotoDraft() }, [])
   return <main className="frame-menu">
+    <TetBackdrop />
     <header><strong>RBS Photobooth</strong><span>Robotics Sóc Sơn · Chào K42</span></header>
     <section aria-labelledby="choose-frame">
       <h1 id="choose-frame">Chọn khung ảnh</h1><p>Chạm vào khung bạn thích để mở camera.</p>

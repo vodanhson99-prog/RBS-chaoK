@@ -1,0 +1,122 @@
+/* Ambient Tết pixel decoration. Sits behind page content and never over captured media. */
+.frame-menu, .photo-selection, .pickup, .remote-phone {
+  position: relative;
+  isolation: isolate;
+}
+
+.tet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  contain: strict;
+  --tet-ease: cubic-bezier(0.37, 0, 0.63, 1);
+}
+
+.tet-backdrop > span {
+  position: absolute;
+  display: block;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: contain;
+  image-rendering: pixelated;
+}
+
+/* Hanging lanterns sway from their cords. */
+.tet-lantern {
+  top: clamp(-6px, -0.4vw, -2px);
+  width: clamp(36px, 5.2vw, 76px);
+  aspect-ratio: 24 / 40;
+  background-image: url('/tet/lantern.svg');
+  transform-origin: 50% 0;
+  opacity: .68;
+  animation: tet-sway 6.4s var(--tet-ease) infinite alternate;
+}
+.tet-lantern--l { left: clamp(8px, 1.8vw, 30px); }
+.tet-lantern--r {
+  right: clamp(8px, 1.8vw, 30px);
+  width: clamp(28px, 4vw, 58px);
+  opacity: .52;
+  animation-duration: 7.8s;
+  animation-delay: -2.6s;
+}
+
+/* Envelopes bob gently in the bottom corners. */
+.tet-lixi {
+  bottom: clamp(12px, 4vh, 44px);
+  width: clamp(28px, 3.4vw, 52px);
+  aspect-ratio: 24 / 32;
+  background-image: url('/tet/lixi.svg');
+  opacity: .58;
+  animation: tet-bob 5.8s var(--tet-ease) infinite alternate;
+  --tet-tilt: -8deg;
+}
+.tet-lixi--l { left: clamp(10px, 2.4vw, 40px); }
+.tet-lixi--r {
+  right: clamp(10px, 2.4vw, 40px);
+  --tet-tilt: 7deg;
+  opacity: .46;
+  animation-duration: 7.2s;
+  animation-delay: -3.2s;
+}
+
+/* Stepped twinkles keep the retro game cadence. */
+.tet-sparkle {
+  width: clamp(16px, 2.2vw, 30px);
+  aspect-ratio: 1;
+  background-image: url('/tet/sparkle.svg');
+  opacity: .18;
+  animation: tet-twinkle 3.8s steps(2, end) infinite;
+}
+.tet-sparkle--1 { top: 16%; left: 6%; animation-delay: -0.4s; }
+.tet-sparkle--2 { top: 10%; right: 11%; width: clamp(12px, 1.6vw, 22px); animation-delay: -1.8s; animation-duration: 4.6s; }
+.tet-sparkle--3 { top: 46%; left: 2.5%; width: clamp(12px, 1.5vw, 20px); animation-delay: -2.9s; animation-duration: 5.2s; }
+.tet-sparkle--4 { top: 56%; right: 5%; animation-delay: -1.2s; animation-duration: 4.2s; }
+.tet-sparkle--5 { bottom: 20%; left: 22%; width: clamp(10px, 1.4vw, 18px); animation-delay: -3.5s; animation-duration: 5.6s; }
+.tet-sparkle--6 { bottom: 14%; right: 24%; width: clamp(12px, 1.6vw, 22px); animation-delay: -2.1s; animation-duration: 4.8s; }
+
+/* Apricot blossoms drift down behind the cards. */
+.tet-petal {
+  top: -40px;
+  aspect-ratio: 1;
+  background-image: url('/tet/blossom.svg');
+  opacity: 0;
+  animation: tet-fall var(--tet-dur, 20s) linear var(--tet-delay, 0s) infinite;
+}
+@keyframes tet-sway {
+  from { transform: rotate(-3.5deg); }
+  to { transform: rotate(3.5deg); }
+}
+@keyframes tet-bob {
+  from { transform: translateY(0) rotate(var(--tet-tilt)); }
+  to { transform: translateY(-10px) rotate(calc(var(--tet-tilt) + 3deg)); }
+}
+@keyframes tet-twinkle {
+  0%, 100% { opacity: .16; transform: scale(.82); }
+  50% { opacity: .72; transform: scale(1); }
+}
+@keyframes tet-fall {
+  0% { transform: translate3d(0, 0, 0) rotate(0deg); opacity: 0; }
+  8%, 82% { opacity: var(--tet-o, .38); }
+  100% { transform: translate3d(var(--tet-drift, 6vw), calc(100vh + 90px), 0) rotate(var(--tet-spin, 200deg)); opacity: 0; }
+}
+
+@media (max-width: 720px) {
+  .tet-lantern { width: 30px; opacity: .4; }
+  .tet-lantern--r { width: 24px; opacity: .32; }
+  .tet-lixi { width: 24px; opacity: .38; }
+  .tet-lixi--r { opacity: .32; }
+  .tet-sparkle--3, .tet-sparkle--5 { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tet-backdrop > span { animation: none; }
+  .tet-lantern { opacity: .36; }
+  .tet-lantern--l { transform: rotate(-2deg); }
+  .tet-lantern--r { transform: rotate(2deg); }
+  .tet-lixi { opacity: .3; transform: rotate(var(--tet-tilt)); }
+  .tet-sparkle { opacity: .26; }
+  .tet-petal { display: none; }
+}
