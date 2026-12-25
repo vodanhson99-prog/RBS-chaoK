@@ -151,7 +151,7 @@ function Capture({ template }: { template: Template }) {
       <h1>Chưa thể chụp ảnh</h1><p>{error}</p><button type="button" onClick={retry}>Thử lại</button>
     </section> : <>
       {phase === 'loading' && <p className="capture-message" role="status">Đang mở camera…</p>}
-      {running ? countdown !== null && countdown >= (taken ? 3 : 4) && <p className="capture-pose-cue" key={taken}>{taken ? 'Đổi dáng nhé!' : 'Hạ tay và nhìn camera laptop.'}</p> : <footer className="capture-controls">
+      {running ? countdown !== null && countdown >= 4 && <p className="capture-pose-cue" key={taken}>{taken ? 'Đổi dáng nhé!' : 'Hạ tay và nhìn camera laptop.'}</p> : <footer className="capture-controls">
         <div className="capture-hint">
           <GestureGuide />
           <div><strong>{gesture === 'available' ? (holding ? 'Giữ tay thêm chút nữa…' : 'Giơ dấu S ngược') : 'Bấm Chụp để bắt đầu'}</strong>
