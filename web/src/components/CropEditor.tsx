@@ -1,274 +1,96 @@
-import { useEffect, useRef, type PointerEvent as ReactPointerEvent } from 'react'
-import type { CropRect } from '../lib/geom'
-import { defaultCropRect, panCropRect, type CapturedShot } from '../lib/crop'
-import type { Rect } from '../lib/overlay'
-import type { Template } from '../lib/templates'
+import { useEffect, useRef, useState } from 'react'
+import { panCropRect } from '../lib/crop'
+import { cropRectForAspect } from '../lib/geom'
+import { zoomCrop } from '../lib/shotSelection'
+import { drawShot, type EditedShot, type FrameAssets, type Sticker } from '../lib/photoFrame'
+import FramePreview from './FramePreview'
+
+const stickers = [
+  ['sticker-1', 'tên lửa'], ['sticker-2', 'nhân vật'], ['sticker-3', 'chữ RBS'],
+  ['sticker-4', 'người hùng'], ['laptop', 'máy tính'], ['rbs-bottle', 'bình nước'],
+]
+const directions = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] } as const
 
 type Props = {
-  template: Template
-  shots: CapturedShot[]
-  crops: CropRect[]
-  slots: Rect[]
-  overlay: HTMLCanvasElement
-  activeIndex: number
-  busy: boolean
-  error: string | null
-  onActiveIndexChange: (index: number) => void
-  onCropChange: (index: number, crop: CropRect) => void
-  onDone: () => void
-  onClose: () => void
+  initialShots: EditedShot[]; assets: FrameAssets; onClose: () => void
+  onSave: (shots: EditedShot[]) => Promise<void>
 }
-
-const VIEW_HEIGHT = 540
-const PREVIEW_MAX_W = 420
-const PREVIEW_MAX_H = 480
-
-export default function CropEditor({
-  template,
-  shots,
-  crops,
-  slots,
-  overlay,
-  activeIndex,
-  busy,
-  error,
-  onActiveIndexChange,
-  onCropChange,
-  onDone,
-  onClose,
-}: Props) {
-  const viewRef = useRef<HTMLCanvasElement>(null)
-  const previewRef = useRef<HTMLCanvasElement>(null)
-  const dragRef = useRef<{ pointerId: number; x: number; y: number } | null>(null)
-
-  const activeShot = shots[activeIndex]
-  const activeCrop = crops[activeIndex] ?? activeShot?.crop
-  const cropRef = useRef<CropRect | undefined>(activeCrop)
-  cropRef.current = activeCrop
-
-  const srcW = activeShot?.source.width ?? 1
-  const srcH = activeShot?.source.height ?? 1
-  const aspect = activeShot?.aspect ?? 1
-  const base = defaultCropRect(srcW, srcH, aspect)
-  const previewScale = Math.min(PREVIEW_MAX_W / overlay.width, PREVIEW_MAX_H / overlay.height)
-  const previewW = Math.max(1, Math.round(overlay.width * previewScale))
-  const previewH = Math.max(1, Math.round(overlay.height * previewScale))
-
-  const updateCrop = (next: CropRect) => {
-    const current = cropRef.current
-    if (
-      !current ||
-      (next.x === current.x &&
-        next.y === current.y &&
-        next.w === current.w &&
-        next.h === current.h)
-    ) {
-      return
-    }
-    cropRef.current = next
-    onCropChange(activeIndex, next)
-  }
-
+export default function CropEditor({ initialShots, assets, onClose, onSave }: Props) {
+  const [shots, setShots] = useState(initialShots)
+  const [index, setIndex] = useState(0)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(false)
+  const [stickerError, setStickerError] = useState(false)
+  const [loadingSticker, setLoadingSticker] = useState(false)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const view = useRef<HTMLCanvasElement>(null)
+  const drag = useRef<{ id: number; x: number; y: number } | null>(null)
+  const saving = useRef(false)
+  const shot = shots[index]
+  const { source, crop, aspect, sticker } = shot
+  const base = cropRectForAspect(source.width, source.height, aspect)
   useEffect(() => {
-    const canvas = viewRef.current
-    if (!canvas || !activeShot || !activeCrop) return
-    const viewH = VIEW_HEIGHT
-    const viewW = Math.max(1, Math.round(viewH * aspect))
-    if (canvas.width !== viewW) canvas.width = viewW
-    if (canvas.height !== viewH) canvas.height = viewH
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return
-    ctx.imageSmoothingEnabled = true
-    ctx.imageSmoothingQuality = 'high'
-    ctx.fillStyle = '#111'
-    ctx.fillRect(0, 0, viewW, viewH)
-    ctx.drawImage(
-      activeShot.source,
-      activeCrop.x,
-      activeCrop.y,
-      activeCrop.w,
-      activeCrop.h,
-      0,
-      0,
-      viewW,
-      viewH,
-    )
-  }, [activeShot, activeCrop, aspect])
-
+    const modal = dialog.current!
+    modal.showModal()
+    return () => modal.close()
+  }, [])
   useEffect(() => {
-    const canvas = previewRef.current
-    if (!canvas) return
-    if (canvas.width !== previewW) canvas.width = previewW
-    if (canvas.height !== previewH) canvas.height = previewH
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return
-    ctx.imageSmoothingEnabled = true
-    ctx.imageSmoothingQuality = 'high'
-    ctx.fillStyle = '#111'
-    ctx.fillRect(0, 0, previewW, previewH)
-    const sx = previewW / overlay.width
-    const sy = previewH / overlay.height
-
-    if (template.kind === 'strip') {
-      slots.forEach((slot, i) => {
-        const shot = shots[i]
-        if (!shot) return
-        const crop = crops[i] ?? shot.crop
-        ctx.drawImage(
-          shot.source,
-          crop.x,
-          crop.y,
-          crop.w,
-          crop.h,
-          slot.x * sx,
-          slot.y * sy,
-          slot.w * sx,
-          slot.h * sy,
-        )
-      })
-    } else {
-      const shot = shots[0]
-      if (shot) {
-        const crop = crops[0] ?? shot.crop
-        ctx.drawImage(
-          shot.source,
-          crop.x,
-          crop.y,
-          crop.w,
-          crop.h,
-          0,
-          0,
-          previewW,
-          previewH,
-        )
-      }
-    }
-    ctx.drawImage(overlay, 0, 0, previewW, previewH)
-  }, [template.kind, shots, crops, slots, overlay, previewW, previewH])
-
-  if (!activeShot || !activeCrop) return null
-
-  const handlePointerDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (busy) return
-    event.preventDefault()
-    event.currentTarget.setPointerCapture(event.pointerId)
-    dragRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY }
+    const canvas = view.current!
+    canvas.width = Math.min(760, Math.round(440 * aspect)); canvas.height = Math.round(canvas.width / aspect)
+    drawShot(canvas.getContext('2d')!, shot, { x: 0, y: 0, w: canvas.width, h: canvas.height })
+  }, [shot, aspect])
+  const change = (patch: Partial<EditedShot>) => {
+    if (saving.current) return
+    setShots(prev => prev.map((s, i) => i === index ? { ...s, ...patch } : s))
   }
-
-  const handlePointerMove = (event: ReactPointerEvent<HTMLCanvasElement>) => {
-    const drag = dragRef.current
-    if (!drag || drag.pointerId !== event.pointerId) return
-    const canvas = viewRef.current
-    if (!canvas) return
-    const rect = canvas.getBoundingClientRect()
-    if (rect.width <= 0 || rect.height <= 0) return
-    const crop = cropRef.current
-    if (!crop) return
-    const dx = ((event.clientX - drag.x) / rect.width) * crop.w
-    const dy = ((event.clientY - drag.y) / rect.height) * crop.h
-    drag.x = event.clientX
-    drag.y = event.clientY
-    updateCrop(panCropRect(crop, -dx, -dy, srcW, srcH))
+  const pan = (dx: number, dy: number) => change({crop: panCropRect(crop, dx * crop.w, dy * crop.h, source.width, source.height)})
+  const addSticker = async (image: HTMLImageElement) => {
+    setStickerError(false); setLoadingSticker(true)
+    try {
+      if (image.complete && !image.naturalWidth) image.src = image.currentSrc
+      await image.decode()
+      change({sticker: {image, corner: sticker?.corner ?? 'br'}})
+    } catch { setStickerError(true) }
+    finally { setLoadingSticker(false) }
   }
-
-  const handlePointerUp = (event: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (dragRef.current?.pointerId !== event.pointerId) return
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId)
-    }
-    dragRef.current = null
+  const save = async () => {
+    if (saving.current) return
+    saving.current = true; setBusy(true); setError(false)
+    try { await onSave(shots) }
+    catch { setError(true) }
+    finally { saving.current = false; setBusy(false) }
   }
-
-  return (
-    <div
-      className="crop-overlay"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Adjust photo before composing"
-    >
-      <div className="crop-dialog">
-        <header className="crop-header">
-          <span>ADJUST PHOTO</span>
-          <span>
-            {activeIndex + 1}/{shots.length}
-          </span>
-        </header>
-
-        {shots.length > 1 && (
-          <div className="crop-tabs">
-            {shots.map((_, i) => (
-              <button
-                key={i}
-                type="button"
-                className={`crop-tab${i === activeIndex ? ' active' : ''}`}
-                onClick={() => onActiveIndexChange(i)}
-                disabled={busy}
-              >
-                SHOT {i + 1}
-              </button>
-            ))}
-          </div>
-        )}
-
-        <div className="crop-body">
-          <div className="crop-main">
-            <canvas
-              ref={viewRef}
-              className="crop-view"
-              aria-label="Photo crop area — drag to reposition"
-              onPointerDown={handlePointerDown}
-              onPointerMove={handlePointerMove}
-              onPointerUp={handlePointerUp}
-              onPointerCancel={handlePointerUp}
-            />
-            <p className="crop-hint">Drag the photo to choose which part goes in the frame</p>
-          </div>
-
-          <div className="crop-preview-panel">
-            <span className="crop-preview-label">FRAME PREVIEW</span>
-            <canvas
-              ref={previewRef}
-              className="crop-preview"
-              width={previewW}
-              height={previewH}
-              aria-label="Frame preview"
-            />
-          </div>
-        </div>
-
-        {error && (
-          <p className="crop-error" role="alert">
-            {error}
-          </p>
-        )}
-
-        <div className="crop-actions">
-          <button
-            type="button"
-            className="crop-action ghost"
-            onClick={() => updateCrop(base)}
-            disabled={busy}
-          >
-            RESET
-          </button>
-          <button
-            type="button"
-            className="crop-action pause"
-            onClick={onClose}
-            disabled={busy}
-          >
-            CLOSE
-          </button>
-          <button
-            type="button"
-            className="crop-action start"
-            onClick={onDone}
-            disabled={busy}
-          >
-            {busy ? 'SAVING…' : 'DONE — COMPOSE'}
-          </button>
-        </div>
-      </div>
-    </div>
-  )
+  return <dialog className="photo-editor" ref={dialog} aria-labelledby="edit-title" onCancel={e => { e.preventDefault(); if (!saving.current) onClose() }}>
+    <h2 id="edit-title">Chỉnh ảnh</h2><p>Lưu để cập nhật ảnh trên cùng mã QR. Ảnh đã tải về không thay đổi.</p>
+    <div className="photo-editor-grid"><fieldset disabled={busy || loadingSticker} className="photo-tools">
+      <legend>Chọn ô để chỉnh</legend>
+      <div className="photo-slot-tabs">{shots.map((_, i) => <button type="button" className="photo-button" key={i} aria-pressed={index === i} onClick={() => setIndex(i)}>Ô {i + 1}</button>)}</div>
+      <canvas ref={view} className="photo-crop-view" tabIndex={0} aria-label={`Ảnh ô ${index + 1}. Kéo hoặc dùng phím mũi tên để căn ảnh.`}
+        onKeyDown={e => { if (e.key in directions) { e.preventDefault(); const [x,y] = directions[e.key as keyof typeof directions]; pan(-x * .03, -y * .03) } }}
+        onPointerDown={e => { if (busy || !e.isPrimary) return; e.currentTarget.setPointerCapture(e.pointerId); drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY } }}
+        onPointerMove={e => {
+          const p = drag.current
+          if (!p || p.id !== e.pointerId) return
+          const rect = e.currentTarget.getBoundingClientRect()
+          pan((p.x - e.clientX) / rect.width, (p.y - e.clientY) / rect.height)
+          p.x = e.clientX; p.y = e.clientY
+        }}
+        onLostPointerCapture={() => { drag.current = null }} />
+      <label className="photo-zoom">Phóng to <input type="range" min="1" max="3" step="0.05" value={base.w / crop.w} onChange={e => change({crop: zoomCrop(source, base, crop, +e.target.value)})} /></label>
+      <div className="photo-moves" aria-label="Di chuyển ảnh" role="group">{(['Trái', 'Phải', 'Lên', 'Xuống'] as const).map((label, i) => {
+        const [x,y] = Object.values(directions)[i]
+        return <button type="button" key={label} className="photo-button" onClick={() => pan(-x * .06, -y * .06)}>{label}</button>
+      })}<button type="button" className="photo-button" onClick={() => change({crop: base})}>Căn lại</button></div>
+      <h3>Hình dán</h3><div className="photo-palette">{stickers.map(([id, name]) => <button type="button" key={id} className="photo-button" aria-label={`Thêm ${name}`} aria-pressed={sticker?.image.src.endsWith(`/${id}.png`) ?? false}
+        onClick={e => void addSticker(e.currentTarget.querySelector('img')!)}>
+        <img src={`/stickers/${id}.png`} alt="" title={name} /></button>)}</div>
+      {loadingSticker && <p role="status">Đang tải hình dán…</p>}
+      {stickerError && <p role="alert">Hình dán chưa tải được. Hãy chọn lại.</p>}
+      {sticker && <div className="photo-placement"><label>Vị trí hình dán <select value={sticker.corner} onChange={e => change({sticker: {...sticker, corner: e.target.value as Sticker['corner']}})}>
+        <option value="tl">Trên trái</option><option value="tr">Trên phải</option><option value="bl">Dưới trái</option><option value="br">Dưới phải</option>
+      </select></label><button type="button" className="photo-button" onClick={() => change({sticker: undefined})}>Xóa hình dán</button></div>}
+    </fieldset><section className="photo-editor-proof"><h3>Xem trước khung</h3><div className="photo-proof-ground"><FramePreview shots={shots} assets={assets} /></div></section></div>
+    {error && <p className="photo-error" role="alert">Chưa lưu được thay đổi. Bản chỉnh vẫn ở đây để bạn thử lại.</p>}
+    <footer><button type="button" className="photo-button" disabled={busy} onClick={onClose}>Quay lại, không lưu</button><button type="button" className="photo-button photo-primary" disabled={busy || loadingSticker} onClick={save}>{busy ? 'Đang lưu…' : error ? 'Thử lưu lại' : 'Lưu thay đổi'}</button></footer>
+  </dialog>
 }

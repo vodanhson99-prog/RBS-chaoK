@@ -1,0 +1,13 @@
+.frame-menu { min-height:100dvh; background:#f4f7fa; color:#142238; font:16px/1.45 system-ui,sans-serif; padding:0 max(5vw,16px) 2rem }
+.frame-menu > header,.frame-menu > section,.frame-menu > footer { max-width:1160px; margin:auto }
+.frame-menu > header { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; padding:1rem 0; border-bottom:1px solid #cad5de }
+.frame-menu > header span,.frame-menu section > p,.frame-options span { color:#475569 }
+.frame-menu > section { padding:clamp(24px,5vh,60px) 0 }
+.frame-menu h1 { font-size:clamp(2rem,4vw,3.5rem); line-height:1.1; margin:0 }
+.frame-menu section > p { margin:.45rem 0 1.4rem }
+.frame-options { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr)); gap:14px }
+.frame-options a { display:grid; align-content:start; gap:.3rem; padding:10px 10px 16px; border:1px solid #ccd7df; border-radius:12px; text-decoration:none; background:white; color:#142238 }
+.frame-options a:hover,.frame-options a:focus-visible { border-color:#2563eb }
+.frame-options img { width:100%; height:clamp(150px,30vh,300px); object-fit:contain; background:#eaf0f4; margin-bottom:8px; border-radius:5px }
+.frame-options span { font-size:.9rem }
+@media(max-width:520px){.frame-options{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.frame-options a{padding:6px 6px 10px}}

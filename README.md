@@ -4,7 +4,7 @@ Desktop Python booth **và** web photobooth (MediaPipe trên trình duyệt, 6-s
 
 ## Web photobooth
 
-Cần Node 18+, webcam, **HTTPS hoặc localhost** (camera).
+Dùng Node 22.18+ hoặc Node 24, webcam, **HTTPS hoặc localhost** (camera). Chạy `npm test` để kiểm tra luồng chụp, chọn ảnh và API.
 
 ```bash
 npm install
@@ -23,11 +23,14 @@ npm run build
 npm start
 ```
 
-- Chọn template: Navy/Maroon 16:9 hoặc RBS strip ×6
-- Giơ **hai tay**, tạo **chữ S lật ngược** (tay trên cong trái, tay dưới cong phải) → khóa pose → countdown 7s → chụp
-- Strip: 6 shot liên tiếp, ghép vào khung, Retake last
-- `M` đổi khung, `R` hủy pose / countdown
-- Upload API (`:8787`) lưu JPEG 48 giờ → trang kết quả có QR `/p/:token`
+1. Trên laptop, chọn khung 2, 4 hoặc 6 ô. Booth lần lượt chụp 4, 8 hoặc 12 tấm.
+2. Giơ **chữ S lật ngược** (tay trên cong trái, tay dưới cong phải) hoặc bấm **Chụp** một lần. Khi thấy số đếm, có thể hạ tay. Camera cần HTTPS hoặc localhost.
+3. Chọn đúng số ảnh; ảnh vào khung theo thứ tự chụp. Bấm **Ghép ảnh** để lưu và lấy QR ngay.
+4. Khách dùng điện thoại riêng quét QR `/p/:token`. Muốn căn ảnh hay thêm sticker, chọn **Chỉnh ảnh** trên laptop. Sau khi lưu, mở lại cùng đường dẫn để lấy bản mới; bản tải trước không tự thay đổi. Liên kết hết hạn sau 48 giờ. Bấm **Kết thúc lượt** cho nhóm tiếp theo.
+
+**Điện thoại CLB:** ở trang chọn khung trên laptop, mở phần ghép điện thoại và dùng điện thoại CLB quét mã điều khiển. Mở trang qua địa chỉ HTTPS công khai của server để dùng khác Wi-Fi. Mã điều khiển chỉ dành cho CLB, không phải mã nhận ảnh. Không cần ghép lại mỗi lượt. Khi mất kết nối, dùng dấu S hoặc nút trên laptop.
+
+**Triển khai:** chạy một tiến trình Node cho cả API và web, gắn lưu trữ bền vững cho `api/data` (hoặc `PHOTOBOOTH_DATA_DIR`). Lượt ghép ảnh và thao tác sửa trực tiếp cần giữ tab laptop đang mở. Để bật in, đặt `PRINT_STAFF_PIN` trong môi trường **server**; không đưa PIN vào `VITE_*`, Git hay mã QR. Tải ảnh không cần máy in hoặc PIN.
 
 ### Cấu hình in ảnh trên Windows (Canon SELPHY CP1000)
 
@@ -114,11 +117,10 @@ Các biến môi trường API:
 
 - `PUBLIC_BASE_URL`: URL public để QR trỏ đúng khi deploy.
 - `PORT`: cổng API, mặc định `8787`.
-- `CANON_PRINTER_NAME`: tên máy in Windows lấy từ `Get-Printer`.
+- `PRINT_STAFF_PIN`: mã nhân viên để mở tính năng in. Khi chưa đặt, không thu tiền in; khách vẫn tải ảnh bình thường.
+- `CANON_PRINTER_NAME`: tên máy in Windows lấy từ `Get-Printer`. Không cấu hình máy in vật lý thì ảnh in được giữ trong hàng đợi.
 
-Khung web nằm ở `web/public/frames/` (`blueframe.png`, `redframe.png`, `rbs-strip.png`).
-
-Khung web nằm ở `web/public/frames/` (`blueframe.png`, `redframe.png`, `rbs-strip.png`).
+Khung web nằm ở `web/public/frames/`; vị trí ô ảnh theo từng mẫu nằm trong `web/src/lib/templates.ts`.
 
 ## Desktop Python
 

@@ -10,6 +10,7 @@
     "dev:web": "npm run dev --prefix web",
     "dev:api": "npm run dev --prefix api",
     "build": "npm run build --prefix web",
+    "test": "node --test api/remote.test.mjs api/test/*.test.mjs web/test/*.test.mjs web/tests/*.test.mjs",
     "start": "npm run start --prefix api",
     "preview": "npm run build && npm run start"
   },

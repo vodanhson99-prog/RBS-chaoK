@@ -14,3 +14,5 @@ api/data/sessions/*
 !api/data/sessions/.gitkeep
 api/data/print-queue/*
 !api/data/print-queue/.gitkeep
+api/data/remote-pairs.json
+api/data/remote-pairs.json.tmp

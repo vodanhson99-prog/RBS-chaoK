@@ -10,7 +10,7 @@ Guests at an RBS public photobooth (school / robotics event). They stand in fron
 
 ## Product Purpose
 
-Draw a quadrilateral with one index finger, auto-capture after a 7s countdown, compose into a frame (16:9 or 6-shot strip), then share via QR. Success is a usable JPEG without operator help.
+On the web booth, start a photo series with the club’s inverted-S hand sign, the laptop shutter, or the paired club phone. Capture twice the slot count; guests choose 2, 4, or 6 favorites and get a downloadable JPEG via QR without editing or printing. The separate Python desktop app keeps its single-finger quadrilateral gesture.
 
 ## Brand Personality
 
