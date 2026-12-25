@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 292" width="1200" height="584" shape-rendering="crispEdges" role="img" aria-labelledby="title desc" lang="vi">
+  <title id="title">Ba sắc Tết</title>
+  <desc id="desc">Ba cảnh vẽ ô vuông: bình mai vàng nở bên cửa sổ, bánh chưng buộc lạt cạnh miếng bánh vừa cắt, và bàn tay trao bao lì xì.</desc>
+  <defs>
+    <g id="panel"><path fill="#461c29" d="M4 0h172v4h4v144h-4v4H4v-4H0V4h4z"/><path fill="#9e303e" d="M6 3h168v4h3v138h-3v4H6v-4H3V7h3z"/><path fill="#752434" d="M8 5h164v2H8zM5 8h2v136H5z"/></g>
+    <g id="flower"><path fill="#c46330" d="M4 0h5v3h4v5h-2v4H8v1H6v-2H4v2H1V8H0V4h4z"/><path fill="#ffd05b" d="M4 0h4v1h1v3H7v2H5V4H4zM0 4h4v1h1v3H2V7H0zM9 3h3v1h1v3h-2v1H8V5h1zM3 8h3v3H4v1H2V9h1zM7 8h3v1h1v2H9v1H7z"/><path fill="#fff4af" d="M5 1h2v1H5zM1 4h2v1H1zM10 4h1v1h-1z"/><path fill="#a44830" d="M5 5h3v3H5z"/></g>
+    <g id="spark" fill="#f7ba59"><path d="M3 0h2v3h3v2H5v3H3V5H0V3h3z"/></g>
+    <pattern id="weave" width="12" height="8" patternUnits="userSpaceOnUse"><path fill="#ad573d" d="M0 1h7v2H0zM6 5h6v2H6z"/></pattern>
+  </defs>
+  <rect width="600" height="292" fill="#551c2b"/>
+  <g font-family="Arial, sans-serif" fill="#fff0d2">
+    <text x="18" y="22" font-size="8" font-weight="bold" letter-spacing="1.5" fill="#ffd078">SỔ TAY NGÀY XUÂN</text>
+    <text x="17" y="55" font-size="32" font-weight="bold">Ba sắc Tết</text>
+    <text x="581" y="52" text-anchor="end" font-size="9" fill="#ffd078">BỘ TRANH ĐIỂM ẢNH  /  01–03</text>
+  </g>
+  <path fill="#b14b45" d="M18 65h564v1H18z"/>
+  <!-- Early morning: a branch opening in a glazed vase. -->
+  <g transform="translate(18 77)">
+    <use href="#panel"/>
+    <path fill="#ba453f" d="M20 22h75v75H20z"/><path fill="#e36549" d="M24 26h31v31H24zM60 26h31v31H60zM24 62h31v31H24zM60 62h31v31H60z"/>
+    <path fill="#f98b52" d="M29 49h5v-8h6v-5h15v21H29zM60 36h8v4h6v8h4v9H60zM29 62h26v14H43v-4h-8v-5h-6zM60 62h18v5h-5v5h-7v4h-6z"/>
+    <path fill="#752434" d="M6 131h168v4H6zM30 137h34v2H30zM100 137h40v2h-40z"/>
+    <path fill="#4b2830" d="M98 102H87V89h-5V78h-6v-9h-8v-6h-9v-5H47v-4H32v-4H21v-3h13v2h15v3h12v3h8v-3h-2V41h-4v-8h-4v-7h3v6h5v8h4v10h3v9h6v7h6v10h4v-8h4v-9h6V47h6V37h6v-8h6v-7h4v-6h3v8h-4v7h-6v8h-6v10h-5v10h5v-3h9v-4h9v-6h5v-7h3v9h-4v6h-9v5h-9v4h-9v5h-5v12h-4z"/>
+    <path fill="#89964b" d="M80 66h-8v-2h-5v-3h-5v-4h7v2h6v3h5zM108 39v-8h-3v-8h-3v-3h-3v8h3v7h3v4zM121 54h9v-2h7v-4h-8v2h-8z"/>
+    <use href="#flower" x="24" y="41"/><use href="#flower" x="45" y="46"/><use href="#flower" x="57" y="23"/><use href="#flower" x="66" y="37"/><use href="#flower" x="73" y="56"/><use href="#flower" x="98" y="40"/><use href="#flower" x="109" y="25"/><use href="#flower" x="119" y="13"/><use href="#flower" x="126" y="38"/>
+    <path fill="#ffe7aa" d="M82 88h22v5h-3v8h5v4h6v6h3v12h-3v5h-7v3H80v-3h-7v-5h-3v-12h3v-6h6v-4h6v-8h-3z"/>
+    <path fill="#5a7a69" d="M82 90h22v3H82zM85 97h16v2H85zM72 115h7v3h3v2h4v-2h3v-3h7v3h3v2h4v-2h3v-3h9v3h-7v3h-3v2h-8v-2h-3v-3h-3v3h-3v2h-8v-2h-3v-3h-5zM79 127h27v3H79z"/>
+    <path fill="#ffc85c" d="M52 127h3v2h-3zM57 124h2v3h-2zM137 81h3v4h-3z"/>
+  </g>
+  <!-- At the family table: dong leaves, bamboo ties, rice and mung bean filling. -->
+  <g transform="translate(210 77)">
+    <use href="#panel"/>
+    <path fill="#b94540" d="M7 104h166v39H7z"/>
+    <path fill="#803537" d="M20 113h9v-6h15v-4h90v4h15v6h10v12h-10v6h-15v4H43v-4H29v-6h-9z"/><path fill="url(#weave)" d="M25 114h10v-6h104v6h14v9h-12v6H38v-6H25z"/>
+    <path fill="#394c38" d="M37 50h4v-5h7v-4h8v-4h10v-4h60v4h5v5h4v57h-4v6h-8v3h-10v4H99v4H42v-4h-5z"/>
+    <path fill="#547644" d="M41 52h58v59H41z"/><path fill="#789448" d="M42 48h7v-4h9v-4h10v-4h55v3h-8v4h-9v4h-8v4H42z"/>
+    <path fill="#49643c" d="M102 52h6v-4h9v-4h9v-4h5v56h-6v5h-11v4h-12z"/>
+    <path fill="#789448" d="M42 57h5v5h5v5h5v5h-3v-3h-5v-5h-5v-5h-2zM44 98h6v-4h6v-4h7v-4h7v-4h8v-4h7v-4h8v-4h6v3h-5v4h-8v4h-7v4h-8v4h-7v4h-7v4h-6v4h-7z"/>
+    <path fill="#e2bc7a" d="M56 50h4v63h-4zM80 50h4v63h-4zM39 67h62v4H39zM39 92h62v4H39zM56 49h6v-4h9v-4h9v-4h6v-2h5v3h-9v4h-9v4h-9v4h-8zM80 49h6v-4h9v-4h9v-4h6v-2h5v3h-9v4h-9v4h-9v4h-8z"/>
+    <path fill="#bd935f" d="M101 67h7v-4h9v-4h9v-4h7v4h-6v4h-9v4h-9v4h-8zM101 92h7v-4h9v-4h9v-4h7v4h-6v4h-9v4h-9v4h-8z"/>
+    <path fill="#38543a" d="M85 97h6v-4h7v-4h7v-4h7v-4h7v-4h8v4h7v4h6v4h7v5h5v27h-6v4H89v-4h-4z"/>
+    <path fill="#fff0c1" d="M89 99h6v-4h7v-4h7v-4h7v-4h10v3h7v4h6v4h7v5z"/><path fill="#dccc99" d="M89 101h59v18h-5v3H92v-3h-3z"/>
+    <path fill="#f9c759" d="M101 98h6v-4h6v-4h11v3h6v4h6v2h-35zM103 102h32v12h-5v3h-23v-3h-4z"/><path fill="#af6550" d="M113 101h12v3h3v6h-5v2h-9v-3h-3v-5h2z"/><path fill="#fff1c7" d="M94 105h3v2h-3zM139 113h4v2h-4zM98 116h3v2h-3z"/>
+    <use href="#spark" x="24" y="31"/><use href="#spark" x="145" y="56"/>
+  </g>
+  <!-- A wish changes hands. Woven cuffs frame the sealed red packet. -->
+  <g transform="translate(402 77)">
+    <use href="#panel"/>
+    <path fill="#862c39" d="M41 40h9v-9h12v-7h15v-5h27v5h14v7h12v9h9v13h6v37h-6v13h-9v9h-12v7h-14v5H77v-5H62v-7H50v-9h-9V90h-5V53h5z"/>
+    <path fill="#d88b65" d="M117 39h10v-5h20v24h-7v5h-7v6h-7v4h-13V57h-8V43h12z"/>
+    <path fill="#f3b98c" d="M143 35v20h-7v6h-9v5h-8V51h-11v-7h10v-5h13v-4z"/>
+    <path fill="#4c2631" d="M68 42h51v71H68z"/><path fill="#d8463c" d="M69 39h47v70H69z"/><path fill="#ed5b43" d="M72 42h41v9h-4v4h-7v4H86v-4h-7v-4h-7z"/>
+    <path fill="#ffd477" d="M72 42h10v2h-8v7h-2zM103 42h10v9h-2v-7h-8zM72 97h2v7h8v2H72zM111 97h2v9h-10v-2h8zM88 67h9v3h4v4h3v9h-3v4h-4v3h-9v-3h-4v-4h-3v-9h3v-4h4z"/>
+    <path fill="#b43a3b" d="M89 72h7v2h3v9h-3v2h-7v-2h-3v-9h3z"/><path fill="#ffd477" d="M90 76h5v5h-5z"/>
+    <path fill="#f4b88b" d="M132 45v10h-5v6h-8v3h-8v-3h-3v-5h5v-4h7v-7z"/>
+    <path fill="#3f5550" d="M140 30h10v-6h11v-5h13v37h-10v5h-14v4h-10v-7h-4V36h4z"/><path fill="#eed699" d="M139 34h5v23h4v6h-6v-5h-3z"/>
+    <path fill="#ffcea0" d="M30 100h15v-5h9v-6h7v-8h4v-3h5v3h2v17h8v1h15v4h6v6h-4v4h-8v4H78v4H58v3H36z"/><path fill="#de926b" d="M48 118h11v-2h19v-3h10v-4h8v-5h5v5h-4v4h-8v4H78v4H58v3H45zM78 100h14v2H78z"/>
+    <path fill="#e66347" d="M6 99h12v-5h13v-5h9v5h4v7h5v9h5v8h3v6h-9v6H35v6H20v6H6z"/><path fill="#ffcd73" d="M36 92h4v5h4v8h5v8h4v9h-4v-7h-4v-8h-5v-8h-4z"/>
+    <use href="#spark" x="42" y="48"/><use href="#spark" x="126" y="91"/><use href="#spark" x="63" y="24"/>
+  </g>
+  <g font-family="Arial, sans-serif" fill="#ffdf9d" font-size="8" letter-spacing="1.2" font-weight="bold">
+    <text x="19" y="247">01  /  ĐÓN XUÂN</text><text x="211" y="247">02  /  SUM VẦY</text><text x="403" y="247">03  /  MỪNG TUỔI</text>
+  </g>
+  <g font-family="Arial, sans-serif" font-size="17" font-weight="bold" fill="#fff0d2">
+    <text x="18" y="270">Mai vàng</text><text x="210" y="270">Bánh chưng lá dong</text><text x="402" y="270">Bao lì xì</text>
+  </g>
+</svg>

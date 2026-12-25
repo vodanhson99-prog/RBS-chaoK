@@ -1,0 +1,167 @@
+/* Tết cabinet. Keep all ink, paper and ornament on the UI, not the captured media. */
+:root {
+  --tet-ink: #34201c;
+  --tet-muted: #68483a;
+  --tet-red: #a62a2a;
+  --tet-wine: #772326;
+  --tet-gold: #ffd46a;
+  --tet-cream: #fff1d4;
+  --tet-paper: #fffaf0;
+  --tet-line: 3px solid var(--tet-ink);
+  --tet-shadow: 4px 4px 0 var(--tet-ink);
+  --tet-type: ui-monospace, Consolas, 'Courier New', monospace;
+  --bg: var(--tet-cream);
+  --ink: var(--tet-ink);
+}
+
+.frame-menu, .photo-selection, .pickup, .remote-phone {
+  color: var(--tet-ink);
+  background-color: var(--tet-cream);
+  background-image: radial-gradient(#a3683626 1px, transparent 1px);
+  background-size: 12px 12px;
+}
+.frame-menu, .pickup { padding-top: clamp(12px, 2vw, 26px); }
+.frame-menu > header, .pickup > header, .photo-selection-header {
+  background: var(--tet-red);
+  color: var(--tet-paper);
+  border: var(--tet-line);
+  padding: 14px clamp(12px, 2vw, 26px);
+  box-shadow: var(--tet-shadow);
+}
+.frame-menu > header {
+  --sprig: clamp(80px, 13vw, 175px);
+  min-height: clamp(76px, 8vw, 106px);
+  padding-right: calc(var(--sprig) + 20px);
+  background: var(--tet-red) url('/tet/mai.svg') right center / var(--sprig) auto no-repeat;
+}
+.frame-menu > header strong, .pickup > header strong, .photo-selection-header strong {
+  font: 700 clamp(.82rem, 1.45vw, 1.1rem)/1.6 'Press Start 2P', var(--tet-type);
+  text-shadow: 2px 2px 0 var(--tet-ink);
+}
+.frame-menu > header span, .photo-selection-header span { color: var(--tet-cream); }
+.frame-menu h1, .photo-selection h1, .photo-editor h2, .pickup h1, .remote-handset h1 {
+  color: var(--tet-wine);
+  font-family: var(--tet-type);
+  font-weight: 900;
+  letter-spacing: -.045em;
+  text-shadow: 2px 2px 0 var(--tet-gold);
+}
+.frame-menu section > p, .frame-options span, .photo-selection p, .photo-editor p,
+.pickup-tools > p, .guest-pickup p { color: var(--tet-muted); }
+
+/* One family of raised keys; the original layouts still control sizing and placement. */
+.frame-options a, .photo-tiles button, .photo-button, .capture-room button,
+.capture-back, .capture-devices summary, .remote-setup summary, .remote-setup button,
+.remote-handset button:not(.remote-shutter), .remote-phone .remote-shutter,
+.pickup header a, .pickup-tools > button, .pickup-print summary, .pickup form button,
+.pickup p button, .pickup .save-photo {
+  border: var(--tet-line);
+  border-radius: 0;
+  color: var(--tet-ink);
+  background-color: var(--tet-paper);
+  box-shadow: var(--tet-shadow);
+  transition: transform 90ms steps(2, end), box-shadow 90ms steps(2, end);
+}
+.frame-options { gap: clamp(12px, 1.3vw, 18px); }
+.frame-options a { min-width: 0; padding: 0 0 12px; }
+.frame-options img {
+  background-color: white;
+  border-radius: 0;
+  border-bottom: var(--tet-line);
+  padding: 8px;
+  margin: 0 0 6px;
+}
+.frame-options :is(strong, span) { padding-inline: 10px; }
+.frame-options strong { font-family: var(--tet-type); line-height: 1.25; }
+.frame-options a:hover, .frame-options a:focus-visible { border-color: var(--tet-ink); }
+.remote-setup { color: var(--tet-ink); width: fit-content; max-width: 100%; }
+.remote-setup summary, .pickup-print summary { width: fit-content; min-height: 44px; padding: .6rem .9rem; }
+.remote-setup[open] summary, .pickup-print[open] summary { background: var(--tet-gold); }
+.remote-setup[open] { background: var(--tet-paper); padding: 0 14px 14px 0; }
+.remote-setup[open] > :not(summary) { margin: 12px 0 0 12px; max-width: min(36ch, calc(100% - 12px)); }
+
+/* Only the existing edge HUD and permission/error message get chrome. */
+.capture-room { background: #171312; }
+.capture-progress, .capture-count:not(:empty), .capture-hint, .capture-pose-cue {
+  border: var(--tet-line);
+  border-radius: 0;
+  background: var(--tet-wine);
+  color: var(--tet-paper);
+  box-shadow: 3px 3px 0 var(--tet-ink);
+}
+.capture-progress b, .capture-count strong, .capture-hands { color: var(--tet-gold); }
+.capture-hint span { color: var(--tet-cream); }
+.capture-devices summary { min-height: 44px; }
+.capture-room .capture-shutter { background: var(--tet-gold); }
+.capture-message, .capture-devices label, .photo-proof, .photo-editor,
+.pickup-tools, .guest-pickup > section, .remote-handset {
+  border: var(--tet-line);
+  border-radius: 0;
+  color: var(--tet-ink);
+  background: var(--tet-paper);
+  box-shadow: var(--tet-shadow);
+}
+.photo-placement select, .pickup-print input, .capture-devices select {
+  color: var(--tet-ink); background: white; border: var(--tet-line); border-radius: 0;
+}
+.photo-selection-header { box-shadow: 0 3px 0 var(--tet-gold); border-width: 0 0 3px; }
+.photo-selection-header b { color: var(--tet-gold); }
+.photo-proof h2, .photo-editor h3 { color: var(--tet-wine); font-family: var(--tet-type); }
+.photo-proof-ground { background: var(--tet-cream); border: 1px dashed #a07c55; border-radius: 0; }
+.photo-tiles canvas { border-radius: 0; }
+.photo-tiles button[aria-pressed=true], .photo-button[aria-pressed=true] {
+  border-color: var(--tet-ink); background: var(--tet-gold); color: var(--tet-ink);
+}
+.photo-check { background: var(--tet-wine); border-radius: 0; }
+.photo-primary, .pickup form button, .pickup .save-photo, .remote-phone .remote-shutter {
+  color: var(--tet-paper); background: var(--tet-red);
+}
+.photo-editor::backdrop { background: rgb(35 19 16 / .72); }
+.photo-zoom input { accent-color: var(--tet-red); }
+.photo-editor footer { border-color: var(--tet-muted); }
+.photo-slot-tabs, .photo-palette, .photo-moves, .photo-editor footer { gap: 9px; }
+.photo-editor :is(.photo-error, [role=alert]), .photo-selection .photo-error, .pickup p[role=alert] { color: #822125; }
+.pickup > header { flex-wrap: wrap; gap: 10px; }
+.guest-pickup > section, .remote-handset { padding: clamp(18px, 4vw, 36px); }
+.pickup-tools p a { color: var(--tet-wine); font-weight: 600; }
+.remote-phone .remote-shutter { outline: none; border-radius: 16%; }
+.remote-phone .remote-shutter:active:not(:disabled) { background: var(--tet-wine); }
+
+/* Leave disabled photos/stickers opaque. Change the key, not its contents. */
+:is(.capture-room, .photo-selection, .photo-editor, .pickup, .remote-phone, .remote-setup) button:disabled,
+.photo-tiles button:disabled:not([aria-pressed=true]), .remote-phone .remote-shutter:disabled {
+  opacity: 1; color: #5b4c40; background-color: #e2d7c4; border-color: #796856;
+  box-shadow: none; cursor: not-allowed;
+}
+@media (hover: hover) {
+  :is(.frame-menu, .capture-room, .photo-selection, .photo-editor, .pickup, .remote-phone)
+  :is(.frame-options a, button, summary, .capture-back, header a, .save-photo):hover:not(:disabled) {
+    transform: translate(-1px, -1px); box-shadow: 5px 5px 0 var(--tet-ink); border-color: var(--tet-ink);
+  }
+}
+:is(.frame-menu, .capture-room, .photo-selection, .photo-editor, .pickup, .remote-phone)
+:is(.frame-options a, button, summary, .capture-back, header a, .save-photo):active:not(:disabled) {
+  transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--tet-ink);
+}
+:is(.frame-menu, .capture-room, .photo-selection, .photo-editor, .pickup, .remote-phone)
+:is(a, button, summary, input, select, [tabindex]):focus-visible {
+  outline: 3px solid #164d86; outline-offset: 3px; box-shadow: 0 0 0 3px white;
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.frame-menu, .capture-room, .photo-selection, .photo-editor, .pickup, .remote-phone)
+  :is(.frame-options a, button, summary, .capture-back, header a, .save-photo) { transition: none; }
+}
+@media (max-width: 1050px) {
+  .frame-options { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .frame-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .frame-menu > header { flex-direction: column; align-items: flex-start; justify-content: center; gap: 3px; }
+  .capture-top, .capture-controls { gap: 6px; }
+  .capture-progress { padding: 7px; }
+  .capture-devices summary { padding: 9px; }
+  .capture-devices label { left: 50%; transform: translateX(-50%); }
+  .capture-count:not(:empty) { position: static; transform: none; margin-inline: auto; }
+  .capture-count strong { font-size: 24px; }
+  .capture-top:has(.capture-count:not(:empty)) { flex-wrap: wrap; }
+}
