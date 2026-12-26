@@ -55,10 +55,12 @@ export function evaluateInvertedS(
 export class STrigger {
   locked = false
   private dwellStart: number | null = null
+  private lostAt: number | null = null
 
   reset(): void {
     this.locked = false
     this.dwellStart = null
+    this.lostAt = null
   }
 
   dwellProgress(now: number): number {
@@ -69,9 +71,16 @@ export class STrigger {
   update(match: boolean, now: number): void {
     if (this.locked) return
     if (!match) {
-      this.dwellStart = null
+      if (this.lostAt === null) this.lostAt = now
+      if (now - this.lostAt > 0.2) this.dwellStart = null
       return
     }
+    if (this.lostAt !== null && this.dwellStart !== null) {
+      const gap = now - this.lostAt
+      if (gap > 0.2) this.dwellStart = null
+      else this.dwellStart += gap
+    }
+    this.lostAt = null
     if (this.dwellStart === null) this.dwellStart = now
     if (now - this.dwellStart >= POSE_DWELL_SECONDS) this.locked = true
   }
