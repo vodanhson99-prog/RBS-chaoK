@@ -1,70 +1,75 @@
 import { useEffect, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useLocation, useParams } from 'react-router-dom'
 import QRCode from 'qrcode'
-import { ResultEditorAction } from '../components/ShotSelection'
-import { requestPrint, shareOrigin } from '../lib/api'
+import { fetchSession, sessionImageUrl, shareOrigin } from '../lib/api'
 import { pickupSettings } from '../lib/pickupSettings'
-import { usePickupPhoto } from '../lib/usePickupPhoto'
-import TetBackdrop from '../components/TetBackdrop'
-import './result-redesign.css'
 
 export default function Result() {
   const { token = '' } = useParams()
-  return <BoothPickup key={token} token={token} />
-}
+  const loc = useLocation() as { state?: { preview?: string } }
+  const [qr, setQr] = useState('')
+  const [shareUrl, setShareUrl] = useState('')
+  const [copied, setCopied] = useState(false)
+  const [printingEnabled, setPrintingEnabled] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
-function BoothPickup({ token }: { token: string }) {
-  const [attempt, retry] = useState(0)
-  const [revision, setRevision] = useState(0)
-  const src = usePickupPhoto(token, revision + attempt)
-  const [share, setShare] = useState<{ url: string; qr: string; printingEnabled: boolean } | null>(null)
-  const [failed, setFailed] = useState(false)
-  const [printing, setPrinting] = useState(false)
-  const [sent, setSent] = useState(false)
-  const [name, setName] = useState('')
-  const [pin, setPin] = useState('')
-  const [printError, setPrintError] = useState('')
   useEffect(() => {
-    let current = true
-    setFailed(false)
+    let alive = true
     ;(async () => {
-      const settings = await pickupSettings()
-      const url = `${await shareOrigin(settings)}/p/${encodeURIComponent(token)}`
-      const qr = await QRCode.toDataURL(url, { width: 384, margin: 4 })
-      if (current) setShare({ url, qr, printingEnabled: settings.printingEnabled === true })
-    })().catch(() => { if (current) setFailed(true) })
-    return () => { current = false }
-  }, [token, attempt])
+      try {
+        const settings = await pickupSettings()
+        if (alive) setPrintingEnabled(settings.printingEnabled === true)
+        await fetchSession(token)
+        const origin = await shareOrigin(settings)
+        const url = `${origin}/p/${encodeURIComponent(token)}`
+        const dataUrl = await QRCode.toDataURL(url, { width: 360, margin: 1 })
+        if (alive) { setShareUrl(url); setQr(dataUrl) }
+      } catch (e) {
+        if (alive) setError(e instanceof Error ? e.message : 'Could not load session')
+      }
+    })()
+    return () => { alive = false }
+  }, [token])
 
-  return <main className="pickup">
-    <TetBackdrop />
-    <header><strong>RBS Photobooth</strong><Link to="/" replace>Kết thúc lượt</Link></header>
-    <section className="pickup-grid">
-      {src && <img className="finished-strip" src={src} alt="Ảnh ghép của bạn" />}
-      <div className="pickup-tools"><h1>Quét để nhận ảnh</h1>
-        {failed || src === null ? <p role="alert">{failed ? 'Chưa tạo được liên kết cho điện thoại. Kiểm tra địa chỉ công khai hoặc kết nối mạng của laptop.' : 'Chưa tải được ảnh hoặc liên kết đã hết hạn.'} <button onClick={() => { setShare(null); retry(x => x+1) }}>Thử lại</button></p>
-        : !share || !src ? <p role="status">Đang chuẩn bị ảnh và mã QR…</p> : <>
-          <img className="pickup-qr" src={share.qr} alt="Mã QR để tải ảnh về điện thoại" />
-          <p>Mở camera điện thoại và hướng vào mã QR. Ảnh được giữ 48 giờ.</p>
-          <p><a href={share.url} target="_blank" rel="noreferrer">Mở liên kết nhận ảnh (tab mới)</a></p>
-          <ResultEditorAction token={token} onSaved={() => setRevision(n => n+1)} />
-          {share.printingEnabled && <details className="pickup-print"><summary>In ảnh</summary>
-            {sent ? <p role="status">Đã gửi yêu cầu in.</p> : <form onSubmit={async e => {
-              e.preventDefault(); if (printing || !name.trim() || !pin) return
-              setPrinting(true); setPrintError('')
-              try { await requestPrint(token,name.trim(),pin); setSent(true); setPin('') }
-              catch { setPrintError('Chưa gửi được lệnh in. Nhờ nhân viên kiểm tra mã PIN và máy in.') }
-              finally { setPrinting(false) }
-            }}>
-              <p>Quét mã thanh toán, sau đó nhờ nhân viên xác nhận.</p><img src="/payment-qr.png" alt="Mã thanh toán tiền in, không phải mã nhận ảnh" />
-              <label>Tên nhận ảnh<input required value={name} maxLength={60} onChange={e => setName(e.target.value)} /></label>
-              <label>PIN nhân viên<input required type="password" autoComplete="off" value={pin} onChange={e => setPin(e.target.value)} /></label>
-              {printError && <p role="alert">{printError}</p>}
-              <button disabled={printing}>{printing ? 'Đang gửi…' : 'Xác nhận đã thanh toán và in'}</button>
-            </form>}
-          </details>}
-        </>}
+  return (
+    <main className="booth-pixel result-pixel">
+      <div className="sky-deco" aria-hidden="true" />
+      <header className="booth-hero"><h1 className="pixel-title">SCAN TO KEEP IT</h1></header>
+      <div className="booth-layout">
+        <section className="win main-win">
+          <header className="win-bar"><span>YOUR PRINT</span><span className="win-dots" aria-hidden="true"><i /><i /><i /></span></header>
+          <div className="win-body"><div className="preview-stage print-pair">
+            <img className="preview lean-left" src={loc.state?.preview || sessionImageUrl(token)} alt="Your photobooth print" />
+            <img className="preview lean-right" src={loc.state?.preview || sessionImageUrl(token)} alt="" aria-hidden="true" />
+          </div></div>
+        </section>
+        <aside className="booth-side">
+          <section className="win">
+            <header className="win-bar">Download QR Code</header>
+            <div className="win-body qr-pane">
+              {qr ? <img src={qr} alt="QR code for downloading your photo" /> : <p className="side-note">{error ? 'QR unavailable' : 'Making QR…'}</p>}
+              <p className="url">{shareUrl || '…'}</p>
+            </div>
+          </section>
+          {printingEnabled && <section className="win print-panel">
+            <header className="win-bar">Print</header>
+            <div className="win-body"><Link className="px-btn start full-w" to={`/print/${encodeURIComponent(token)}`}>PRINT</Link></div>
+          </section>}
+          <section className="win">
+            <header className="win-bar">ACTIONS</header>
+            <div className="win-body result-actions">
+              <button type="button" className="px-btn start" disabled={!shareUrl} onClick={async () => {
+                try { await navigator.clipboard.writeText(shareUrl); setCopied(true) }
+                catch { setError('Could not copy link') }
+              }}>{copied ? 'COPIED' : 'COPY LINK'}</button>
+              <Link className="px-btn pause" to={`/p/${encodeURIComponent(token)}`}>DOWNLOAD</Link>
+              <Link className="px-btn stop" to="/">NEW SESSION</Link>
+            </div>
+          </section>
+        </aside>
       </div>
-    </section>
-  </main>
+      {error && <p className="error pixel-error" role="alert">{error}</p>}
+      <div className="cloud-band" aria-hidden="true" />
+    </main>
+  )
 }
