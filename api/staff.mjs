@@ -4,6 +4,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
+import { validJpeg } from './bundle.mjs'
 
 const digest = value => createHash('sha256').update(value).digest()
 const run = promisify(execFile)
@@ -79,15 +80,92 @@ export async function registerStaff(app, { root, atomicWrite, readSession, sendT
 
   const active = new Set()
   let tail = Promise.resolve()
-  const save = job => atomicWrite(path.join(records, `${job.id}.json`), JSON.stringify(job))
+  // Job records are authoritative. Rebuild once on startup, never scan them on guest polls.
+  const printed = new Set()
+  const pending = new Map() // session hash => persisted requested job ID
+  const uploads = new Map()
+  const makeJob = (sessionHash, name, status) => ({ id: newId(), sessionHash, name: safeName(name), createdAt: new Date().toISOString(), status, attempts: 0 })
+  function indexJob(job) {
+    if (!job?.sessionHash) return
+    if (job.status === 'sent' || job.status === 'printed') printed.add(job.sessionHash)
+    if (job.status === 'requested') pending.set(job.sessionHash, job.id)
+    else if (pending.get(job.sessionHash) === job.id) pending.delete(job.sessionHash)
+  }
+  async function save(job) {
+    await atomicWrite(path.join(records, `${job.id}.json`), JSON.stringify(job))
+    indexJob(job)
+  }
   async function load(id) {
     if (!validId.test(id)) return null
     try {
       const job = JSON.parse(await fs.readFile(path.join(records, `${id}.json`), 'utf8'))
-      if (job.id !== id || typeof job.name !== 'string' || safeName(job.name) !== job.name) return null
+      if (job?.id !== id || typeof job.name !== 'string' || safeName(job.name) !== job.name) return null
       return job
-    } catch (e) { if (e.code === 'ENOENT') return null; throw e }
+    } catch (e) {
+      if (e.code === 'ENOENT') return null
+      if (e instanceof SyntaxError) { app.log.warn({ id }, 'Invalid print job record'); return null }
+      throw e
+    }
   }
+  for (const file of await fs.readdir(records)) {
+    if (file.endsWith('.json')) indexJob(await load(file.slice(0, -5)))
+  }
+  app.get('/api/sessions/:token/print-status', async (req, reply) => {
+    const { token } = req.params
+    if (!await readSession(token)) return fail(reply, 404, 'Session not found')
+    const hash = digest(token).toString('hex')
+    return { printed: printed.has(hash), ...(pending.has(hash) && { pendingRequest: true }) }
+  })
+
+  if (!app.hasContentTypeParser('image/jpeg')) app.addContentTypeParser('image/jpeg', { parseAs: 'buffer' }, (_req, body, done) => done(null, body))
+  app.post('/api/sessions/:token/print-request', {
+    bodyLimit: 8 * 1024 ** 2,
+    async onRequest(req, reply) {
+      if (!process.env.PRINT_STAFF_PIN?.trim()) return fail(reply, 503, 'Staff printing not configured')
+      const { token } = req.params
+      if (!await readSession(token)) return fail(reply, 404, 'Session not found')
+      const hash = digest(token).toString('hex')
+      if (pending.has(hash) || uploads.has(hash)) return fail(reply, 409, 'Print request already pending')
+      if (pending.size + uploads.size >= 64) return fail(reply, 429, 'Print request queue full')
+      if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'image/jpeg') return fail(reply, 415, 'Expected image/jpeg')
+      const { name } = req.query
+      if (typeof name !== 'string' || !name.trim() || name.length > 60 || /[\p{Cc}\p{Cf}]/u.test(name)) return fail(reply, 400, 'Expected name of 1–60 characters')
+      if (reply.raw.destroyed) return
+      // Claim before Fastify buffers the upload. Release on parser errors, disconnects and stalled clients.
+      uploads.set(hash, req)
+      const timeout = setTimeout(() => req.raw.destroy(), 60_000).unref()
+      const abandon = () => {
+        clearTimeout(timeout)
+        if (uploads.get(hash) === req) uploads.delete(hash)
+      }
+      reply.raw.once('close', abandon)
+      req.beginQueueWrite = () => {
+        clearTimeout(timeout)
+        reply.raw.removeListener('close', abandon)
+        return uploads.get(hash) === req
+      }
+    },
+  }, async (req, reply) => {
+    if (!req.beginQueueWrite?.()) return fail(reply, 408, 'Print upload interrupted')
+    const { token } = req.params
+    const hash = digest(token).toString('hex')
+    try {
+      if (!Buffer.isBuffer(req.body) || !validJpeg(req.body, false)) return fail(reply, 400, 'Invalid JPEG')
+      if (!await readSession(token)) return fail(reply, 404, 'Session expired')
+      if (!process.env.PRINT_STAFF_PIN?.trim()) return fail(reply, 503, 'Staff printing not configured')
+      const job = makeJob(hash, req.query.name, 'requested')
+      job.displayName = req.query.name.trim().normalize('NFC')
+      const image = path.join(queue, nameOf(job))
+      const handle = await fs.open(image, 'wx', 0o600)
+      try {
+        try { await handle.writeFile(req.body) } finally { await handle.close() }
+        await save(job)
+      } catch (e) { await fs.rm(image, { force: true }); throw e }
+      return { ok: true, status: 'requested' }
+    } catch { return fail(reply, 500, 'Failed to queue print request') }
+    finally { uploads.delete(hash) }
+  })
+
   async function dispatch(job, reply) {
     const file = nameOf(job)
     const image = path.join(queue, file)
@@ -116,7 +194,7 @@ export async function registerStaff(app, { root, atomicWrite, readSession, sendT
     if (!checkPin(pin, reply)) return
     if (typeof customerName !== 'string' || !customerName.trim()) return fail(reply, 400, 'Missing customer name')
     if (!await readSession(token)) return fail(reply, 404, 'Session not found')
-    const job = { id: newId(), name: safeName(customerName), createdAt: new Date().toISOString(), status: 'manual', attempts: 0 }
+    const job = makeJob(digest(token).toString('hex'), customerName, 'manual')
     const file = nameOf(job)
     try { await fs.copyFile(path.resolve(root, 'sessions', `${token}.jpg`), path.join(queue, file), fs.constants.COPYFILE_EXCL) }
     catch { return fail(reply, 500, 'Failed to queue print file') }
@@ -131,7 +209,7 @@ export async function registerStaff(app, { root, atomicWrite, readSession, sendT
     const files = (await fs.readdir(records)).filter(f => f.endsWith('.json')).sort().reverse()
     for (const f of files) {
       const job = await load(f.slice(0, -5))
-      if (job) jobs.push({ id: job.id, name: job.name, file: nameOf(job), createdAt: job.createdAt, attempts: job.attempts,
+      if (job) jobs.push({ id: job.id, name: job.name, ...(job.displayName && { displayName: job.displayName }), file: nameOf(job), createdAt: job.createdAt, attempts: job.attempts,
         status: job.status === 'sending' && !active.has(job.id) ? 'unconfirmed' : job.status })
     }
     return { printerName: printer || null, captureIntervalSeconds: await interval(), jobs }
@@ -143,20 +221,46 @@ export async function registerStaff(app, { root, atomicWrite, readSession, sendT
     await atomicWrite(settingsPath, JSON.stringify({ captureIntervalSeconds: value }))
     return { captureIntervalSeconds: value }
   })
-  app.post('/api/staff/jobs/:id/retry', async (req, reply) => {
+  app.post('/api/staff/jobs/:id/confirm', async (req, reply) => {
     if (!authorized(req, reply)) return
-    const { id } = req.params
-    if (!validId.test(id)) return fail(reply, 404, 'Job not found')
-    if (active.has(id)) return fail(reply, 409, 'Job already in progress')
-    active.add(id)
-    try {
-      const job = await load(id)
-      if (!job) return fail(reply, 404, 'Job not found')
-      if (job.status !== 'failed') return fail(reply, 409, 'Only failed jobs can be retried')
-      if (!printer) return fail(reply, 503, 'No printer configured')
-      return await dispatch(job, reply)
-    } finally { active.delete(id) }
+    const job = await load(req.params.id)
+    if (!job) return fail(reply, 404, 'Job not found')
+    if (job.status !== 'manual') return fail(reply, 409, 'Only manual jobs can be confirmed')
+    job.status = 'printed'
+    await save(job)
+    return { ok: true }
   })
+  for (const action of ['retry', 'approve', 'reject']) {
+    app.post(`/api/staff/jobs/:id/${action}`, async (req, reply) => {
+      if (!authorized(req, reply)) return
+      const { id } = req.params
+      if (!validId.test(id)) return fail(reply, 404, 'Job not found')
+      if (active.has(id)) return fail(reply, 409, 'Job already in progress')
+      active.add(id)
+      try {
+        const job = await load(id)
+        if (!job) return fail(reply, 404, 'Job not found')
+        if (action === 'retry') {
+          if (job.status !== 'failed') return fail(reply, 409, 'Only failed jobs can be retried')
+          if (!printer) return fail(reply, 503, 'No printer configured')
+        } else {
+          if (job.status !== 'requested') return fail(reply, 409, 'Job is not awaiting approval')
+          if (action === 'reject') {
+            await fs.rm(path.join(queue, nameOf(job)), { force: true })
+            await fs.unlink(path.join(records, `${id}.json`))
+            pending.delete(job.sessionHash)
+            return { ok: true }
+          }
+          if (!printer) {
+            job.status = 'manual'
+            await save(job)
+            return { ok: true, file: nameOf(job) }
+          }
+        }
+        return await dispatch(job, reply)
+      } finally { active.delete(id) }
+    })
+  }
   registerLive?.({ sessionExpiry })
   await registerFrames?.({ sessionExpiry })
   return interval

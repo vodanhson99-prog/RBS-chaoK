@@ -43,11 +43,15 @@ npm start
 
 **Điện thoại CLB:** ở trang chọn khung trên laptop, mở phần ghép điện thoại và dùng điện thoại CLB quét mã điều khiển. Mở trang qua địa chỉ HTTPS công khai của server để dùng khác Wi-Fi. Mã điều khiển chỉ dành cho CLB, không phải mã nhận ảnh. Không cần ghép lại mỗi lượt. Khi mất kết nối, dùng dấu S hoặc nút trên laptop.
 
+**Yêu cầu in từ điện thoại:** Khách quét QR, chọn dải ảnh hoặc một ảnh lẻ, thêm sticker nếu muốn, nhập tên rồi gửi yêu cầu. Khách không cần PIN. Trong **Hàng đợi in**, nhân viên kiểm tra thanh toán trước khi duyệt hoặc từ chối. Máy in chỉ nhận lệnh sau khi duyệt; nếu in thủ công, dùng tệp đã lưu trong hàng đợi. Bản in giữ đúng ảnh khách gửi, không đổi ảnh gốc.
+
+**Trạng thái in:** Trong **Hàng đợi in**, mỗi yêu cầu có nhãn **Chưa in** hoặc **Đã in**. In tự động chuyển sang **Đã in** khi gửi lệnh thành công, không xác nhận giấy đã ra. Nếu in thủ công, nhân viên xác nhận sau khi in; nút xác nhận không gửi thêm bản in. Trang kết quả trên booth và trang nhận ảnh qua QR tự cập nhật khi có ít nhất một bản của lượt chụp đã in.
+
 **Triển khai:** chạy một tiến trình Node cho cả API và web, gắn lưu trữ bền vững cho `api/data` (hoặc `PHOTOBOOTH_DATA_DIR`). Lượt ghép ảnh và thao tác sửa trực tiếp cần giữ tab laptop đang mở. Để bật in, đặt `PRINT_STAFF_PIN` trong môi trường **server**; không đưa PIN vào `VITE_*`, Git hay mã QR. Tải ảnh không cần máy in hoặc PIN.
 
 ### Sự kiện: lưu trên Windows, QR qua Cloudflare Tunnel
 
-1. Tạo một [Cloudflare Tunnel có hostname cố định](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/) và đặt origin `http://127.0.0.1:8787`. Tunnel không cần mở cổng router. Chỉ công khai GET/HEAD `/p/*`, `/remote`, `/api/sessions/*` và asset cần thiết; chỉ cho phép POST `/api/remote/claim`, `/api/remote/status` và `/api/remote/start` cho điện thoại. Chặn các đường dẫn/phương thức còn lại ở lớp proxy hoặc Cloudflare; giữ `/staff`, `/api/staff/*`, `/api/print`, `/api/lan` và mọi thao tác ghi ảnh chỉ dùng local. Không bật cache cho `/p/*` hoặc `/api/*`.
+1. Tạo một [Cloudflare Tunnel có hostname cố định](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/) và đặt origin `http://127.0.0.1:8787`. Tunnel không cần mở cổng router. Chỉ công khai GET/HEAD `/p/*`, `/remote`, `/api/health`, `/api/sessions/*` và asset cần thiết. Cho phép POST đúng `/api/sessions/<token>/print-request` (token 12 ký tự, ảnh JPEG tối đa 8 MiB) để khách gửi yêu cầu chờ duyệt. Các POST khác dành cho điện thoại chỉ gồm `/api/remote/claim`, `/api/remote/status` và `/api/remote/start`. Chặn các đường dẫn/phương thức còn lại ở lớp proxy hoặc Cloudflare; giữ `/staff`, `/api/staff/*`, `/api/print`, `/api/lan` và mọi thao tác ghi ảnh chỉ dùng local. Không bật cache cho `/p/*` hoặc `/api/*`.
 2. Trên laptop cắm Canon, tạo thư mục dữ liệu ngoài repo, ví dụ `%LOCALAPPDATA%\RBSPhotobooth\data`. Đặt `PHOTOBOOTH_HOST=127.0.0.1`, `PHOTOBOOTH_DATA_DIR` trỏ tới thư mục đó và `PUBLIC_BASE_URL` bằng URL HTTPS công khai. Đặt `PRINT_STAFF_PIN` và `CANON_PRINTER_NAME` trong môi trường tiến trình; không đưa PIN vào repo. Chạy `npm run build`, rồi `npm start` trong phiên đăng nhập Windows có driver máy in.
 
 **Checklist nghiệm thu trước khi phát QR cho khách** (dùng ảnh thử, không dùng ảnh khách):
@@ -151,7 +155,7 @@ Các biến môi trường API:
 
 - `PUBLIC_BASE_URL`: URL public để QR trỏ đúng khi deploy.
 - `PORT`: cổng API, mặc định `8787`.
-- `PRINT_STAFF_PIN`: mã nhân viên để mở tính năng in. Khi chưa đặt, không thu tiền in; khách vẫn tải ảnh bình thường.
+- `PRINT_STAFF_PIN`: mã nhân viên để mở tính năng in. Trên Windows, khi tiến trình không có biến này, API đọc giá trị đã lưu trong biến môi trường **User** của tài khoản chạy booth lúc khởi động. Biến đặt trực tiếp cho tiến trình luôn được ưu tiên (kể cả giá trị rỗng để tắt). Khi chưa đặt, không thu tiền in; khách vẫn tải ảnh bình thường.
 - `CANON_PRINTER_NAME`: tên máy in Windows lấy từ `Get-Printer`. Không cấu hình máy in vật lý thì ảnh in được giữ trong hàng đợi.
 
 Khung web nằm ở `web/public/frames/`; vị trí ô ảnh theo từng mẫu nằm trong `web/src/lib/templates.ts`.

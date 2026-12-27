@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { fetchPhotoCount, fetchSession, photoPackUrl } from '../lib/api'
+import { fetchPhotoCount, fetchSession, photoPackUrl, sessionImageUrl } from '../lib/api'
 import { usePickupPhoto } from '../lib/usePickupPhoto'
-import PickupStickers from '../components/PickupStickers'
+import PickupSelection from '../components/PickupSelection'
+import PrintStatus from '../components/PrintStatus'
 import './download.css'
 
 export default function Download() {
@@ -13,12 +14,11 @@ export default function Download() {
 }
 
 function Pickup({ token, retry }: { token: string; retry: () => void }) {
-  const photo = usePickupPhoto(token, 0)
+  const photo = usePickupPhoto(sessionImageUrl(token))
   const [expires, setExpires] = useState('')
   const [sessionError, setSessionError] = useState('')
   const [count, setCount] = useState<number | null>(null)
   const [shareError, setShareError] = useState(false)
-  const [editing, setEditing] = useState(false)
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
@@ -41,11 +41,9 @@ function Pickup({ token, retry }: { token: string; retry: () => void }) {
         <div className="win-body">
           {error ? <div role="alert"><p>{error}</p><button className="px-btn" onClick={retry}>Thử lại</button></div>
             : !ready ? <p role="status">Đang tải ảnh…</p> : <>
-              {editing ? <PickupStickers photo={photo} onClose={() => setEditing(false)} /> : <>
-                <div className="preview-stage"><img className="preview" src={photo} alt="Dải ảnh hoàn chỉnh của bạn" /></div>
-                <button className="px-btn" onClick={() => setEditing(true)}>Thêm sticker</button>
-              </>}
+              <PickupSelection token={token} strip={photo} count={count ?? 0} />
               <div className="result-actions">
+                <PrintStatus token={token} />
                 {Number(count) > 0 && <a className="px-btn start" href={photoPackUrl(token, 'all.zip')} download>Tải tất cả (.zip)</a>}
                 <a className={Number(count) > 0 ? 'guest-file' : 'px-btn start'} href={photo} download={`photobooth-${token}`}>Tải dải ảnh</a>
                 {Number(count) > 0 && <>

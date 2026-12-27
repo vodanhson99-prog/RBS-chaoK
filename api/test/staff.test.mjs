@@ -72,7 +72,9 @@ test('retry frozen image without QR, concurrent retry rejected, sent jobs stay f
     if (++calls === 1) throw Object.assign(new Error('Pre-submission failure'), { code: 2 })
     started(); await finish
   })
+  const guestStatus = () => req('GET', '/api/sessions/guestTOKEN123/print-status')
   await login(); assert.equal((await print()).statusCode, 500)
+  assert.deepEqual((await guestStatus()).json(), { printed: false })
   await fs.rm(image)
   const job = (await status()).json().jobs[0]; assert.equal(job.status, 'failed')
   const url = `/api/staff/jobs/${job.id}/retry`
@@ -81,7 +83,32 @@ test('retry frozen image without QR, concurrent retry rejected, sent jobs stay f
   assert.equal((await req('POST', url)).statusCode, 409); release()
   assert.equal(await pending, 200); assert.equal((await req('POST', url)).statusCode, 409)
   assert.equal((await status()).json().jobs[0].status, 'sent'); assert.equal(calls, 2)
+  assert.deepEqual((await guestStatus()).json(), { printed: true })
   assert.equal((await req('POST', '/api/staff/jobs/%2e%2e%2fsecret/retry')).statusCode, 404)
+})
+
+test('restored guest request only reaches printer once after staff approval', async t => {
+  let calls = 0
+  const { req, status, login, print, root, options } = await booth(t, async () => { calls++ }, '')
+  await login(); await print()
+  const [job] = (await status()).json().jobs
+  const file = path.join(root, 'print-jobs', `${job.id}.json`)
+  const record = JSON.parse(await fs.readFile(file, 'utf8'))
+  await fs.writeFile(file, JSON.stringify({ ...record, status: 'requested' }))
+  process.env.CANON_PRINTER_NAME = 'Test queue'
+  const restart = Fastify(); t.after(() => restart.close())
+  await registerStaff(restart, options)
+  const url = `/api/staff/jobs/${job.id}/approve`
+  assert.equal((await restart.inject('/api/sessions/guestTOKEN123/print-status')).json().pendingRequest, true)
+  assert.equal((await req('POST', '/api/staff/lock')).statusCode, 200)
+  assert.equal((await restart.inject({ method: 'POST', url })).statusCode, 401)
+  assert.equal(calls, 0)
+  const auth = await restart.inject({ method: 'POST', url: '/api/staff/login', payload: { pin: process.env.PRINT_STAFF_PIN } })
+  const approve = () => restart.inject({ method: 'POST', url, headers: { authorization: `Bearer ${auth.json().token}` } })
+  const results = await Promise.all([approve(), approve()])
+  assert.deepEqual(results.map(r => r.statusCode).sort(), [200, 409])
+  assert.equal(calls, 1)
+  assert.deepEqual((await restart.inject('/api/sessions/guestTOKEN123/print-status')).json(), { printed: true })
 })
 
 test('manual, unknown and interrupted outcomes cannot be retried', async t => {

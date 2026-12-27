@@ -49,6 +49,63 @@ test('creation gives booth a private key; guest QR and expiry survive replacemen
   assert.deepEqual(await fs.readFile(path.join(data, 'print-queue', job.json().file)), edited)
 })
 
+test('manual confirmation updates only that guest and never submits another copy', async () => {
+  const { token } = await create()
+  const other = await create()
+  const state = async id => (await app.inject(`${route(id)}/print-status`)).json()
+  const pin = process.env.PRINT_STAFF_PIN
+  const queuedFile = (await print(token, pin)).json().file
+  assert.deepEqual(await state(token), { printed: false })
+  const login = await app.inject({ method: 'POST', url: '/api/staff/login', payload: { pin } })
+  const headers = { authorization: `Bearer ${login.json().token}` }
+  const { jobs } = (await app.inject({ url: '/api/staff/status', headers })).json()
+  const job = jobs.find(j => j.status === 'manual' && j.file === queuedFile)
+  const url = `/api/staff/jobs/${job.id}/confirm`
+  assert.equal((await app.inject({ method: 'POST', url })).statusCode, 401)
+  assert.equal((await app.inject({ method: 'POST', url, headers })).statusCode, 200)
+  assert.deepEqual(await state(token), { printed: true })
+  assert.deepEqual(await state(other.token), { printed: false })
+  const confirmed = (await app.inject({ url: '/api/staff/status', headers })).json().jobs.find(j => j.id === job.id)
+  assert.equal(confirmed.status, 'printed')
+  assert.equal(confirmed.attempts, 0)
+})
+
+test('phone queues selected JPEG once, needs staff approval, leaves original untouched', async () => {
+  const { token } = await create()
+  const submit = (id = token, body = edited) => app.inject({ method: 'POST', url: `${route(id)}/print-request?name=MobileGuest`, headers, payload: body })
+  const state = async () => (await app.inject(`${route(token)}/print-status`)).json()
+  const pin = process.env.PRINT_STAFF_PIN
+  try {
+    delete process.env.PRINT_STAFF_PIN
+    assert.equal((await submit()).statusCode, 503)
+  } finally { process.env.PRINT_STAFF_PIN = pin }
+  assert.equal((await submit('noSession000')).statusCode, 404)
+  assert.equal((await submit(token, Buffer.alloc(64))).statusCode, 400)
+  const results = await Promise.all([submit(), submit()])
+  assert.equal(results.filter(r => r.statusCode >= 200 && r.statusCode < 300).length, 1)
+  assert.ok(results.some(r => r.statusCode === 409))
+  assert.deepEqual((await image(token)).rawPayload, jpeg)
+  assert.deepEqual(await state(), { printed: false, pendingRequest: true })
+  const login = await app.inject({ method: 'POST', url: '/api/staff/login', payload: { pin } })
+  const auth = { authorization: `Bearer ${login.json().token}` }
+  const current = async () => (await app.inject({ url: '/api/staff/status', headers: auth })).json().jobs.find(j => j.name === 'MobileGuest' && j.status === 'requested')
+  const job = await current()
+  assert.equal(job.attempts, 0)
+  assert.deepEqual(await fs.readFile(path.join(data, 'print-queue', job.file)), edited)
+  const action = (id, op, headers) => app.inject({ url: `/api/staff/jobs/${id}/${op}`, method: 'POST', headers })
+  for (const op of ['approve', 'reject']) assert.equal((await action(job.id, op)).statusCode, 401)
+  assert.equal((await action(job.id, 'confirm', auth)).statusCode, 409)
+  assert.equal((await action(job.id, 'reject', auth)).statusCode, 200)
+  await assert.rejects(fs.access(path.join(data, 'print-queue', job.file)), { code: 'ENOENT' })
+  assert.ok((await submit()).statusCode < 300)
+  const next = await current()
+  assert.equal((await action(next.id, 'approve', auth)).statusCode, 200)
+  assert.equal((await action(next.id, 'approve', auth)).statusCode, 409)
+  assert.equal((await state()).printed, false)
+  assert.equal((await action(next.id, 'confirm', auth)).statusCode, 200)
+  assert.equal((await state()).printed, true)
+})
+
 test('wrong and missing keys, foreign owner and rejected body preserve published image', async () => {
   const owner = await create()
   const other = await create()
@@ -87,6 +144,7 @@ test('invalid IDs and expired or invalid expiry cannot be read, edited or printe
     await fs.writeFile(path.join(data, 'sessions', `${id}.json`), JSON.stringify({ token: id, expiresAt }))
     await fs.writeFile(path.join(data, 'sessions', `${id}.jpg`), jpeg)
     assert.equal((await app.inject(route(id))).statusCode, 404)
+    assert.equal((await app.inject(`${route(id)}/print-status`)).statusCode, 404)
     assert.equal((await image(id)).statusCode, 404)
     assert.equal((await replace(id, 'wrong')).statusCode, 404)
     assert.equal((await print(id, process.env.PRINT_STAFF_PIN)).statusCode, 404)

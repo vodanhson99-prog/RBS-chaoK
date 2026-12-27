@@ -8,11 +8,12 @@ const src = (file: string) => `/stickers/${file}.png`
 const clamp = (n: number) => Math.max(0, Math.min(1, n))
 type Item = { id: number; file: string; name: string; x: number; y: number; size: number; angle: number }
 
-export default function PickupStickers({ photo, onClose }: { photo: string; onClose: () => void }) {
+export default function PickupStickers({ photo, onClose, onRender }: { photo: string; onClose: () => void; onRender?: (src: string) => void }) {
   const [items, setItems] = useState<Item[]>([])
   const [active, select] = useState(0)
   const [saving, setSaving] = useState(false)
-  const [output, setOutput] = useState('')
+  const [output, setOutputUrl] = useState('')
+  function setOutput(src: string) { setOutputUrl(src); onRender?.(src) }
   const [error, setError] = useState('')
   const stage = useRef<HTMLDivElement>(null)
   const base = useRef<HTMLImageElement>(null)
@@ -51,10 +52,10 @@ export default function PickupStickers({ photo, onClose }: { photo: string; onCl
     } catch { setError('Chưa tạo được ảnh. Sticker vẫn còn, hãy thử lại.') }
     finally { canvas.width = canvas.height = 0; setSaving(false) }
   }
-  return <section className="pickup-editor" aria-label="Trang trí dải ảnh">
+  return <section className="pickup-editor" aria-label="Trang trí ảnh">
     <p>Chọn sticker rồi kéo đến vị trí muốn đặt. Ảnh gốc không đổi.</p>
     <div className="sticker-workspace" ref={stage}>
-      <img ref={base} src={photo} alt="Dải ảnh đang trang trí" draggable={false} />
+      <img ref={base} src={photo} alt="Ảnh đang trang trí" draggable={false} />
       {items.map(item => <button key={item.id} type="button" className="pickup-decal" disabled={saving}
         aria-label={`Chọn ${item.name} ${item.id}`} aria-pressed={active === item.id}
         style={{ left: `${item.x * 100}%`, top: `${item.y * 100}%`, width: `${item.size}%`, transform: `translate(-50%, -50%) rotate(${item.angle}deg)` }}

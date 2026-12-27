@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises'
 import os from 'node:os'
+import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -49,7 +50,9 @@ async function readSession(id) {
   if (typeof id !== 'string' || !sessionId.test(id)) return null
   try {
     const raw = JSON.parse(await fs.readFile(path.join(DATA, `${id}.json`), 'utf8'))
-    if (raw.token === id && Date.parse(raw.expiresAt) > Date.now()) return raw
+    // A case-insensitive filesystem can resolve another token's file. Never delete it.
+    if (raw.token !== id) return null
+    if (Date.parse(raw.expiresAt) > Date.now()) return raw
     await fs.rm(path.join(DATA, `${id}.bundle`), { force: true })
     await fs.rm(path.join(DATA, `${id}.jpg`), { force: true })
     await fs.rm(path.join(DATA, `${id}.json`), { force: true })
@@ -189,6 +192,15 @@ try {
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  // An already-open Windows launcher may not inherit a newly saved user PIN.
+  if (process.platform === 'win32' && process.env.PRINT_STAFF_PIN === undefined) {
+    const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe')
+    try {
+      process.env.PRINT_STAFF_PIN = execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command',
+        "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); [Console]::Write([Environment]::GetEnvironmentVariable('PRINT_STAFF_PIN', 'User'))"],
+      { encoding: 'utf8', timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+    } catch { app.log.warn('Could not read Windows user staff PIN; staff access remains disabled') }
+  }
   const port = Number(process.env.PORT || 8787)
   await app.listen({ port, host: process.env.PHOTOBOOTH_HOST || '0.0.0.0' })
   console.log(`photobooth ${servingWeb ? 'app' : 'api'} on :${port}`)

@@ -3,9 +3,14 @@ import { Link, useLocation, useParams } from 'react-router-dom'
 import QRCode from 'qrcode'
 import { fetchSession, sessionImageUrl, shareOrigin } from '../lib/api'
 import { pickupSettings } from '../lib/pickupSettings'
+import PrintStatus from '../components/PrintStatus'
 
 export default function Result() {
   const { token = '' } = useParams()
+  return <SessionResult key={token} token={token} />
+}
+
+function SessionResult({ token }: { token: string }) {
   const loc = useLocation() as { state?: { preview?: string } }
   const [qr, setQr] = useState('')
   const [shareUrl, setShareUrl] = useState('')
@@ -49,6 +54,7 @@ export default function Result() {
             <div className="win-body qr-pane">
               {qr ? <img src={qr} alt="QR code for downloading your photo" /> : <p className="side-note">{error ? 'QR unavailable' : 'Making QR…'}</p>}
               <p className="url">{shareUrl || '…'}</p>
+              <PrintStatus token={token} />
             </div>
           </section>
           {printingEnabled && <section className="win print-panel">

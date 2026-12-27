@@ -29,7 +29,7 @@ function entries(header, size) {
 
 // Browser canvas emits baseline or progressive JPEG. Inspect segment bounds,
 // frame dimensions and start of scan without allocating decoded pixel buffers.
-function validJpeg(image, story) {
+export function validJpeg(image, story) {
   if (image.length < 32 || image.readUInt16BE(0) !== 0xffd8 || image.readUInt16BE(image.length - 2) !== 0xffd9) return false
   let frame = false
   for (let p = 2; p + 4 < image.length - 2;) {
