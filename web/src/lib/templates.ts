@@ -15,7 +15,8 @@ export type Template = {
   kind: TemplateKind
   keepBottom?: number
   photoSlots?: TemplateSlot[]
-  photoSlotMode?: 'dark' | 'cutout'
+  version?: number
+  photoSlotMode?: 'dark' | 'cutout' | 'alpha'
   photoArea?: TemplateSlot
   photoAreaMode?: 'dark' | 'light'
 }

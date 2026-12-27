@@ -2,7 +2,7 @@
   "name": "rbs-chaok",
   "private": true,
   "engines": {
-    "node": ">=20"
+    "node": "26.x"
   },
   "scripts": {
     "postinstall": "npm install --prefix api && npm install --prefix web",
@@ -11,10 +11,12 @@
     "dev:api": "npm run dev --prefix api",
     "build": "npm run build --prefix web",
     "test": "node --test api/remote.test.mjs api/test/*.test.mjs web/test/*.test.mjs web/tests/*.test.mjs",
+    "test:e2e": "npm run build && playwright test",
     "start": "npm run start --prefix api",
     "preview": "npm run build && npm run start"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "concurrently": "^9.2.1"
   }
 }

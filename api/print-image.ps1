@@ -3,14 +3,17 @@ param(
   [Parameter(Mandatory=$true)][string]$PrinterName
 )
 
-Add-Type -AssemblyName System.Drawing
-Add-Type -AssemblyName System.Drawing.Printing
-
-$img = [System.Drawing.Image]::FromFile($ImagePath)
-$doc = New-Object System.Drawing.Printing.PrintDocument
-$doc.PrinterSettings.PrinterName = $PrinterName
-$doc.DefaultPageSettings.Landscape = ($img.Width -gt $img.Height)
-$doc.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(0,0,0,0)
+# Exit 2 means no call to Print() was made. All other failures are ambiguous.
+$ErrorActionPreference = 'Stop'
+try {
+  Add-Type -AssemblyName System.Drawing
+  $img = [System.Drawing.Image]::FromFile($ImagePath)
+  $doc = New-Object System.Drawing.Printing.PrintDocument
+  $doc.PrinterSettings.PrinterName = $PrinterName
+  if (-not $doc.PrinterSettings.IsValid) { throw 'Printer unavailable' }
+  $doc.DefaultPageSettings.Landscape = ($img.Width -gt $img.Height)
+  $doc.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(0,0,0,0)
+} catch { exit 2 }
 
 $printed = $false
 $doc.add_PrintPage({

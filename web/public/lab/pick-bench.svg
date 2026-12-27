@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 64" shape-rendering="crispEdges">
+  <title>Desktop gripper placing a chip</title>
+  <path fill="#c5dbef" d="M8 61h57v2H8zm61-3h7v2h-7z"/>
+  <!-- Cable from elbow to turret, with slack over the back of the arm. -->
+  <path fill="#5198e1" d="M50 11h7v2h4v3h3v11h-2v4h-4v5h-2v-7h4v-3h2v-9h-3v-3h-4v-1h-5z"/>
+  <!-- Stepped parallelogram linkage. -->
+  <path fill="#163b70" d="M23 22h4v-4h6v-4h6v-4h6V7h9v2h3v3h2v7h-2v3h-2v7h3v5h4v8H49v-9h-2v-6h-2v-6h-4v2h-6v4h-6v4h-7v-3h-2v-4h3z"/>
+  <path fill="#8ebce7" d="M26 23h4v-3h5v-4h6v-3h5v5h-6v3h-6v4h-5v2h-3zm22-3h5v9h3v6h3v3h-7v-7h-2v-6h-2z"/>
+  <path fill="#e5f3ff" d="M30 21h4v2h-4zm5-4h5v2h-5zm7-4h4v2h-4zm7 10h2v4h-2zm4 9h2v3h-2z"/>
+  <!-- Pivot cap and two-jaw pick head. -->
+  <path fill="#5198e1" d="M46 11h2V9h5v2h2v2h2v4h-2v2h-2v2h-5v-2h-2v-2h-2v-4h2z"/>
+  <path fill="#163b70" d="M48 12h5v2h2v3h-2v2h-5v-2h-2v-3h2zM21 27h8v5h-2v2h-1v4h-4v-5h-3v-4h2zm-2 5h3v3h-4v4h-4v-6h5zm7 0h3v2h4v5h-4v-4h-3z"/>
+  <path fill="#e5f3ff" d="M48 13h3v3h-3zm-26 15h4v3h-4z"/>
+  <path fill="#5198e1" d="M18 37h10v5H18z"/>
+  <path fill="#163b70" d="M19 37h2v-2h1v2h2v-2h1v2h2v4h-2v2h-1v-2h-2v2h-1v-2h-2z"/>
+  <!-- Turret, board, and raised work surface. -->
+  <path fill="#163b70" d="M49 35h11v2h4v7h4v5h6v7h-4v6h-5v-6H15v6h-5v-6H6v-7h7v-3h25v3h6v-5h3v-7h2z"/>
+  <path fill="#5198e1" d="M50 38h11v5H50zm-3 8h18v3H47zM9 52h62v2H9z"/>
+  <path fill="#e5f3ff" d="M53 38h5v2h-5zm-4 8h12v1H49zM9 50h62v2H9z"/>
+  <path fill="#8ebce7" d="M15 47h20v2H15zm-3 9h2v4h-2zm55 0h2v4h-2z"/>
+</svg>

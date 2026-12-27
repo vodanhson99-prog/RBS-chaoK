@@ -32,21 +32,47 @@ export async function listCameras(): Promise<CameraDevice[]> {
 
 export async function startCamera(
   video: HTMLVideoElement,
+  signal: AbortSignal,
   deviceId?: string,
+  strictSource = false,
 ): Promise<MediaStream> {
-  const videoConstraints: MediaTrackConstraints = {
-    width: { ideal: 1920 },
-    height: { ideal: 1080 },
-    aspectRatio: { ideal: 16 / 9 },
-    ...(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: 'user' }),
-  }
-  const stream = await navigator.mediaDevices.getUserMedia({
+  signal.throwIfAborted()
+  const request = (id?: string) => navigator.mediaDevices.getUserMedia({
     audio: false,
-    video: videoConstraints,
+    video: {
+      width: { ideal: 1920 },
+      height: { ideal: 1080 },
+      aspectRatio: { ideal: 16 / 9 },
+      ...(id ? { deviceId: { exact: id } } : { facingMode: { ideal: 'user' } }),
+    },
   })
-  video.srcObject = stream
-  await video.play()
-  return stream
+  const stream = await request(deviceId).catch((error: unknown) => {
+    signal.throwIfAborted()
+    if (!strictSource && deviceId && error instanceof DOMException &&
+      (error.name === 'NotFoundError' || error.name === 'OverconstrainedError')) return request()
+    throw error
+  })
+  let released = false
+  const release = () => {
+    if (released) return
+    released = true
+    stream.getTracks().forEach(track => track.stop())
+    if (video.srcObject === stream) video.srcObject = null
+  }
+  signal.addEventListener('abort', release, { once: true })
+  try {
+    signal.throwIfAborted()
+    video.srcObject = stream
+    await video.play()
+    signal.throwIfAborted()
+    return stream
+  } catch (error) {
+    release()
+    signal.throwIfAborted()
+    throw error
+  } finally {
+    signal.removeEventListener('abort', release)
+  }
 }
 
 export function snapshotMirrored(video: HTMLVideoElement): HTMLCanvasElement {

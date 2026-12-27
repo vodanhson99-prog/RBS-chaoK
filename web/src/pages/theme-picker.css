@@ -1,0 +1,9 @@
+.theme-picker { display: inline-flex; align-items: center; gap: 2px; padding: 2px; background: var(--cream); border: 2px solid var(--line); }
+.theme-picker label { position: relative; cursor: pointer; }
+.theme-picker input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.theme-picker span { display: inline-flex; align-items: center; gap: .45em; min-height: 34px; padding: 0 .7em; color: var(--ink); font-size: 18px; line-height: 1.15; letter-spacing: 0; }
+.theme-picker input:checked + span { color: white; background: var(--line); }
+.theme-picker input:focus-visible + span { outline: 2px dashed currentColor; outline-offset: -4px; }
+.theme-picker span::before { content: ''; width: 10px; height: 10px; background: linear-gradient(135deg, #ffe089 50%, #bf2535 50%); border: 1px solid currentColor; }
+.theme-picker [value='lab'] + span::before { background: linear-gradient(135deg, white 50%, #1471c9 50%); }
+.home-pixel > .theme-picker { position: relative; z-index: var(--z-ui); display: flex; width: fit-content; margin-inline-start: auto; }

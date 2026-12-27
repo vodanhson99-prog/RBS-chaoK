@@ -1,4 +1,14 @@
+/* VT323 includes the Vietnamese alphabet; serve it locally at event booths. */
+@font-face {
+  font-family: 'VT323';
+  src: url('/fonts/vt323/VT323-Regular.ttf') format('truetype');
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+
 :root {
+  --pixel-font: 'VT323', ui-monospace, monospace;
   --bg: #8c1722;
   --sky: #8c1722;
   --ink: #321713;
@@ -10,32 +20,120 @@
   --btn-stop: #e8b8a6;
   --btn-pause: #f2cf79;
   --heart: #ba2630;
+  --sky-top: #a91f2c;
+  --sky-bottom: #77131d;
+  --title: #ffdf82;
+  --title-shadow: #5d1b1a;
+  --paper: #fff8ea;
+  --tray: #f9e8c4;
+  --meter-track: #f6e3ba;
+  --meter-tick: #cf982d;
+  --lamp: #b6292f;
+  --action: #9f2028;
+  --action-hover: #761820;
+  --focus: #77131d;
+}
+
+/* Theme changes apply to cabinet chrome, never to photographs, frames or QR pixels. */
+html[data-theme="lab"] {
+  --bg: #f0fafc;
+  --sky: #f0fafc;
+  --ink: #10384e;
+  --line: #175370;
+  --muted: #385d70;
+  --pink: #a9e0ed;
+  --cream: #eff9fb;
+  --btn-start: #a9e0ed;
+  --btn-stop: #d4eaf0;
+  --btn-pause: #c2edf4;
+  --heart: #00769a;
+  --sky-top: #fff;
+  --sky-bottom: #d8f1f6;
+  --title: #08496a;
+  --title-shadow: #a1d6e4;
+  --paper: #fff;
+  --tray: #def2f6;
+  --meter-track: #e1f5f8;
+  --meter-tick: #3089a5;
+  --lamp: #087b9e;
+  --action: #086382;
+  --action-hover: #074761;
+  --focus: #075678;
+  --danger: #9b263c;
+  accent-color: var(--action);
+  scrollbar-color: var(--action) var(--cream);
 }
 
 .booth-pixel { color: var(--ink); isolation: isolate; }
-.booth-pixel .sky-deco { background: linear-gradient(#a91f2c, #77131d); }
+.booth-pixel .sky-deco { z-index: -1; background: linear-gradient(var(--sky-top), var(--sky-bottom)); }
 .booth-pixel .tet-backdrop { z-index: 0; }
-.booth-pixel .sky-deco { z-index: -1; }
-.booth-pixel .cloud-band { background: #f2cf79; height: 12px; box-shadow: none; }
-.booth-pixel .pixel-title { color: #ffdf82; text-shadow: 3px 3px 0 #5d1b1a; animation: none; }
+.booth-pixel .cloud-band { background: var(--pink); height: 12px; box-shadow: none; }
+.booth-pixel .pixel-title { color: var(--title); text-shadow: 3px 3px 0 var(--title-shadow); animation: none; }
 .booth-pixel .arcade-title::before, .booth-pixel .arcade-title::after { display: none; }
-.booth-pixel .meter { border-color: #5d1b1a; background: #f6e3ba; }
-.booth-pixel .meter .seg.filled, .booth-pixel .meter .seg:nth-child(odd).filled { background: #cf982d; }
-.booth-pixel .arcade-meter .meter-fill { background: repeating-linear-gradient(90deg, #f2cf79 0 10px, #cf982d 10px 20px); }
-.booth-pixel .win { background: #fff8ea; border-color: #5d1b1a; box-shadow: 6px 6px 0 #5d1b1a; }
-.booth-pixel .win-bar { background: #f2cf79; color: #321713; border-color: #5d1b1a; }
-.booth-pixel .win-dots i, .booth-pixel .win-dots i:nth-child(n) { background: #b6292f; border-color: #5d1b1a; }
-.booth-pixel .frame-panel { background: #f9e8c4; border-color: #5d1b1a; color: #321713; }
-.booth-pixel .frame-panel h2, .booth-pixel .frame-card, .booth-pixel .frame-card strong, .booth-pixel .thumb { color: #321713; }
-.booth-pixel .frame-panel-next, .booth-pixel .px-btn { background: #9f2028; color: #fff8ea; border-color: #5d1b1a; }
-.booth-pixel .frame-panel-next:hover, .booth-pixel .px-btn:hover { background: #761820; color: #fff8ea; }
-.booth-pixel .frame-card .meta, .booth-pixel .info-panel { background: #fff8ea; }
-.booth-pixel .card, .booth-pixel .preview-stage, .booth-pixel .info-panel { border-color: #5d1b1a; }
-.booth-pixel .pixel-howto .kw, .booth-pixel .info-body strong { background: #f2cf79; color: #321713; }
-.booth-pixel .pixel-howto, .booth-pixel .info-body span { font-family: 'IBM Plex Sans', system-ui, sans-serif; }
+.booth-pixel .arcade-meter .meter-fill { background: repeating-linear-gradient(90deg, var(--pink) 0 10px, var(--meter-tick) 10px 20px); }
+.booth-pixel .win { background: var(--paper); border-color: var(--line); box-shadow: 6px 6px 0 var(--line); }
+.booth-pixel .win-bar { background: var(--pink); color: var(--ink); border-color: var(--line); }
+.booth-pixel .win-dots i, .booth-pixel .win-dots i:nth-child(n) { background: var(--lamp); border-color: var(--line); }
+.booth-pixel .frame-panel { background: var(--tray); border-color: var(--line); color: var(--ink); }
+.booth-pixel :is(.frame-panel h2, .frame-card, .frame-card strong, .thumb) { color: var(--ink); }
+.booth-pixel :is(.frame-panel-next, .px-btn) { background: var(--action); color: var(--paper); border-color: var(--line); }
+.booth-pixel :is(.frame-panel-next, .px-btn):hover:not(:disabled) { background: var(--action-hover); color: var(--paper); }
+.booth-pixel .frame-card .meta, .booth-pixel .info-panel { background: var(--paper); }
+.booth-pixel :is(.card, .preview-stage, .info-panel) { border-color: var(--line); }
+.booth-pixel .pixel-howto .kw, .booth-pixel .info-body strong { background: var(--pink); color: var(--ink); }
 .booth-pixel .qr-pane img, .booth-pixel .payment-qr { background: white; }
-.booth-pixel :focus-visible { outline: 3px solid #d38a17; outline-offset: 3px; }
-.booth-pixel ::selection { background: #f2cf79; color: #321713; }
+.booth-pixel :focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.booth-pixel ::selection { background: var(--pink); color: var(--ink); }
+
+/* Use one real pixel alphabet for both locales. Increase from the tiny square
+   lettering in the original cabinet: VT323 has a narrower, shorter ink box. */
+.booth-pixel, .booth-pixel :is(.pixel-title, .win-bar, .frame-panel h2, .meta strong,
+  .px-btn, .pixel-thumbs li, .info-body strong, .side-note, .camera-picker span,
+  .camera-picker select, .credit-box, .crop-header, .crop-tab, .crop-action,
+  .crop-preview-label, .print-name-input) { font-family: var(--pixel-font); }
+.booth-pixel { font-size: 1.325rem; line-height: 1.25; }
+.booth-pixel .pixel-title {
+  font-size: clamp(2.45rem, 5vw, 4rem);
+  line-height: 1.04;
+  letter-spacing: .01em;
+  max-width: 100%;
+}
+.booth-pixel :is(.win-bar, .frame-panel h2) { font-size: 1.45rem; line-height: 1.15; letter-spacing: .025em; }
+.booth-pixel :is(.meta strong, .px-btn, .credit-box, .crop-header, .crop-tab, .crop-action) { font-size: 1.25rem; line-height: 1.15; }
+.booth-pixel :is(.pixel-howto, .info-body span) { font: 1.325rem/1.25 var(--pixel-font); }
+.booth-pixel :is(.card .meta span, .side-note, .camera-help, .camera-picker span, .camera-picker select,
+  .pixel-thumbs li, .info-body strong, .crop-hint, .crop-preview-label, .url, .print-name-input) { font-size: 1.125rem; line-height: 1.25; }
+.booth-pixel .download-layout .win.main-win { max-height: none; }
+
+/* Legacy controls have opaque fills and ink shadows of their own. Retint them
+   explicitly instead of filtering a whole panel (which would tint its media). */
+html[data-theme="lab"] .booth-pixel {
+  caret-color: var(--action);
+  --key-shadow: 3px 3px 0 var(--line);
+}
+html[data-theme="lab"] .sparkles .sp { color: var(--lamp); text-shadow: none; }
+html[data-theme="lab"] .win.arcade-panel:hover { box-shadow: 6px 6px 0 var(--line); }
+html[data-theme="lab"] .frame-library { background: var(--paper); }
+html[data-theme="lab"] :is(.camera-help, .crop-hint, .side-note:not(.print-error)) { color: var(--muted); }
+html[data-theme="lab"] .pixel-howto { color: var(--ink); }
+html[data-theme="lab"] .pixel-howto .kw { box-shadow: 2px 2px 0 var(--line); }
+html[data-theme="lab"] .frame-grid { scrollbar-color: var(--action) var(--tray); }
+html[data-theme="lab"] .frame-grid::-webkit-scrollbar-thumb { background: var(--action); border-color: var(--line); }
+html[data-theme="lab"] :is(.card, .credit-box, .crop-dialog, .crop-view, .crop-preview,
+  .result-pixel .preview, .sticker-option, .sticker-rotate-handle, .frame-panel-next,
+  .crop-tab, .crop-action, .px-btn) { border-color: var(--line); box-shadow: var(--key-shadow); }
+html[data-theme="lab"] :is(.crop-action, .px-btn):hover:not(:disabled) { box-shadow: 4px 4px 0 var(--line); }
+html[data-theme="lab"] :is(.crop-action, .px-btn):active:not(:disabled) { box-shadow: 1px 1px 0 var(--line); }
+html[data-theme="lab"] :is(.payment-qr, .card .thumb, .pixel-thumbs li, .camera-picker select, .print-name-input) { border-color: var(--line); }
+html[data-theme="lab"] :is(.camera-picker select, .print-name-input, .crop-tab, .crop-action) { color: var(--ink); background: var(--paper); }
+html[data-theme="lab"] .print-name-input::placeholder { color: var(--muted); opacity: 1; }
+html[data-theme="lab"] .crop-header { background: var(--line); color: var(--paper); }
+html[data-theme="lab"] .crop-overlay { background: rgb(13 49 67 / .8); }
+html[data-theme="lab"] :is(.sticker-rotate-handle, .crop-action.pause, .crop-tab.active) { background: var(--pink); }
+html[data-theme="lab"] .crop-action.start { background: var(--action); color: var(--paper); }
+html[data-theme="lab"] :is(.px-btn, .crop-action, .crop-tab):disabled { background: var(--cream); color: var(--muted); opacity: 1; box-shadow: none; }
+html[data-theme="lab"] .booth-pixel :focus-visible { outline-color: var(--focus); }
+
 @media (prefers-reduced-motion: reduce) {
   .booth-pixel *, .booth-pixel *::before, .booth-pixel *::after { animation: none !important; scroll-behavior: auto !important; transition: none !important; }
 }

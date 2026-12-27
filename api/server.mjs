@@ -6,6 +6,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import Fastify from 'fastify'
 import fastifyStatic from '@fastify/static'
 import remoteRouter from './remote.mjs'
+import bundleRoutes from './bundle.mjs'
+import { registerStaff } from './staff.mjs'
+import { registerStaffLive } from './staff-live.mjs'
+import { registerFrames } from './frames.mjs'
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
 const WEB_DIST = path.join(ROOT, '..', 'web', 'dist')
@@ -28,7 +32,7 @@ app.addContentTypeParser('image/png', { parseAs: 'buffer' }, (_req, body, done) 
 
 app.addHook('onRequest', async (req, reply) => {
   reply.header('Access-Control-Allow-Origin', '*')
-  if (req.url.startsWith('/api/sessions')) reply.header('Cache-Control', 'no-store')
+  if (/^\/api\/(sessions|staff|print|health)\b/.test(req.url)) reply.header('Cache-Control', 'no-store')
   if (req.method === 'OPTIONS') {
     reply.header('Access-Control-Allow-Headers', 'Content-Type, Authorization')
     reply.header('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, OPTIONS')
@@ -46,8 +50,9 @@ async function readSession(id) {
   try {
     const raw = JSON.parse(await fs.readFile(path.join(DATA, `${id}.json`), 'utf8'))
     if (raw.token === id && Date.parse(raw.expiresAt) > Date.now()) return raw
-    await fs.rm(path.join(DATA, `${id}.json`), { force: true })
+    await fs.rm(path.join(DATA, `${id}.bundle`), { force: true })
     await fs.rm(path.join(DATA, `${id}.jpg`), { force: true })
+    await fs.rm(path.join(DATA, `${id}.json`), { force: true })
   } catch (error) {
     if (error.code !== 'ENOENT') throw error
   }
@@ -99,8 +104,15 @@ function lanIPv4() {
   )
 }
 
+const captureInterval = await registerStaff(app, {
+  root: DATA_ROOT, atomicWrite, readSession,
+  registerLive: ({ sessionExpiry }) => registerStaffLive(app, { sessionExpiry }),
+  registerFrames: ({ sessionExpiry }) => registerFrames(app, { root: DATA_ROOT, atomicWrite, sessionExpiry }),
+})
+
 app.get('/api/health', async () => ({
   ok: true,
+  captureIntervalSeconds: await captureInterval(),
   printer: Boolean(process.env.CANON_PRINTER_NAME),
   printingEnabled: Boolean(process.env.PRINT_STAFF_PIN?.trim()),
   publicBase: PUBLIC_BASE || null,
@@ -130,6 +142,8 @@ app.post('/api/sessions', async (req, reply) => {
   return { ...publicMeta(req, meta), editKey }
 })
 
+await app.register(bundleRoutes, { data: DATA, readSession, atomicWrite })
+
 app.get('/api/sessions/:token', async (req, reply) => {
   const meta = await readSession(req.params.token)
   if (!meta) return reply.code(404).send({ error: 'not found' })
@@ -155,91 +169,6 @@ app.put('/api/sessions/:token/image', async (req, reply) => {
   return publicMeta(req, meta)
 })
 
-/* ── Print queue ─────────────────────────────── */
-const PRINT_DIR = path.join(DATA_ROOT, 'print-queue')
-await fs.mkdir(PRINT_DIR, { recursive: true })
-
-const PRINTER_NAME = process.env.CANON_PRINTER_NAME || ''
-let printBusy = false
-
-function sanitizeName(raw) {
-  return raw
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-zA-Z0-9 _-]/g, '')
-    .replace(/\s+/g, '')
-    .slice(0, 40) || 'guest'
-}
-
-function timestampStr() {
-  const d = new Date()
-  const pad = (n) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
-}
-
-// One staff PIN for this booth, so changing guest sessions or proxy headers cannot reset the limit.
-let pinFailures = 0
-let pinWindowEnd = 0
-app.post('/api/print', async (req, reply) => {
-  const { token: id, customerName, pin } = req.body || {}
-  const expected = process.env.PRINT_STAFF_PIN
-  if (!expected?.trim()) return reply.code(503).send({ error: 'Staff printing not configured' })
-  const now = Date.now()
-  if (now >= pinWindowEnd) { pinFailures = 0; pinWindowEnd = now + 60_000 }
-  if (pinFailures >= 5) {
-    return reply.header('Retry-After', Math.ceil((pinWindowEnd - now) / 1000)).code(429).send({ error: 'Too many PIN attempts' })
-  }
-  if (typeof pin !== 'string' || !timingSafeEqual(digest(pin), digest(expected))) {
-    pinFailures++
-    return reply.code(403).send({ error: 'Staff PIN required' })
-  }
-  pinFailures = 0
-  if (!customerName || typeof customerName !== 'string' || !customerName.trim())
-    return reply.code(400).send({ error: 'Missing customer name' })
-  if (!await readSession(id)) return reply.code(404).send({ error: 'Session not found' })
-  const imgPath = path.join(DATA, `${id}.jpg`)
-
-  const safeName = sanitizeName(customerName)
-  const filename = `${safeName}-${timestampStr()}.jpg`
-  const dest = path.join(PRINT_DIR, filename)
-
-  try {
-    await fs.copyFile(imgPath, dest)
-  } catch {
-    return reply.code(500).send({ error: 'Failed to queue print file' })
-  }
-
-  if (PRINTER_NAME) {
-    const waitForPrint = () =>
-      new Promise((resolve) => {
-        if (printBusy) {
-          const check = setInterval(() => {
-            if (!printBusy) { clearInterval(check); resolve() }
-          }, 500)
-        } else resolve()
-      })
-    await waitForPrint()
-    printBusy = true
-    try {
-      const { execFile } = await import('node:child_process')
-      const { promisify } = await import('node:util')
-      const execFileAsync = promisify(execFile)
-      const psScript = path.join(ROOT, 'print-image.ps1')
-      await execFileAsync('powershell', [
-        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', psScript,
-        '-ImagePath', dest,
-        '-PrinterName', PRINTER_NAME,
-      ], { timeout: 120_000 })
-    } catch (e) {
-      printBusy = false
-      return reply.code(500).send({ ok: false, error: `Print failed: ${e.message}`, file: filename })
-    }
-    printBusy = false
-  }
-
-  return { ok: true, file: filename }
-})
-
 /* ── Static web (production) ─────────────────── */
 let servingWeb = false
 try {
@@ -261,6 +190,6 @@ try {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const port = Number(process.env.PORT || 8787)
-  await app.listen({ port, host: '0.0.0.0' })
+  await app.listen({ port, host: process.env.PHOTOBOOTH_HOST || '0.0.0.0' })
   console.log(`photobooth ${servingWeb ? 'app' : 'api'} on :${port}`)
 }

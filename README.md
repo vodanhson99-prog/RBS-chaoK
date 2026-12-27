@@ -4,14 +4,23 @@ Desktop Python booth **và** web photobooth (MediaPipe trên trình duyệt, 6-s
 
 ## Web photobooth
 
-Dùng Node 22.18+ hoặc Node 24, webcam, **HTTPS hoặc localhost** (camera). Chạy `npm test` để kiểm tra luồng chụp, chọn ảnh và API.
+Dùng Node.js 26 LTS, webcam, **HTTPS hoặc localhost** (camera). Chạy `npm test` để kiểm tra luồng chụp, chọn ảnh và API.
 
 ```bash
 npm install
 npm run dev
 ```
 
-Mở http://localhost:5173
+Mở http://localhost:5173. Ở góc trên bên phải trang chủ, chọn **Tết** (đỏ vàng, mặc định) hoặc **RBS Lab** (trắng xanh). Trình duyệt nhớ giao diện cho các màn tiếp theo; lựa chọn không đổi khung ảnh in hay ảnh tải qua QR.
+
+Kiểm thử chụp và tải ảnh qua bản build production:
+
+```bash
+npx playwright install chromium
+npm run test:e2e
+```
+
+Bài test giả lập cắm lại camera, chặn kết nối ngoài localhost, dùng Fastify thật và dữ liệu tạm. Test kiểm URL bên dưới QR và tải JPEG trong phiên khách riêng; không thay cho quét QR bằng điện thoại, thử Canon hoặc thử tunnel.
 
 ### Deploy (một process)
 
@@ -23,14 +32,39 @@ npm run build
 npm start
 ```
 
-1. Trên laptop, chọn khung 2, 4 hoặc 6 ô. Booth lần lượt chụp 4, 8 hoặc 12 tấm.
-2. Giơ **chữ S lật ngược** (tay trên cong trái, tay dưới cong phải) hoặc bấm **Chụp** một lần. Khi thấy số đếm, có thể hạ tay. Camera cần HTTPS hoặc localhost.
-3. Chọn đúng số ảnh; ảnh vào khung theo thứ tự chụp. Bấm **Ghép ảnh** để lưu và lấy QR ngay.
-4. Khách dùng điện thoại riêng quét QR `/p/:token`. Muốn căn ảnh hay thêm sticker, chọn **Chỉnh ảnh** trên laptop. Sau khi lưu, mở lại cùng đường dẫn để lấy bản mới; bản tải trước không tự thay đổi. Liên kết hết hạn sau 48 giờ. Bấm **Kết thúc lượt** cho nhóm tiếp theo.
+1. Trên laptop, chọn khung 2, 4 hoặc 6 ô. Chọn khoảng cách giữa các tấm: **5 giây** (nhanh) hoặc **15 giây** (thong thả).
+2. Giơ **chữ S lật ngược** để bắt đầu. Khi thấy đếm ngược, có thể hạ tay. Camera cần HTTPS hoặc localhost.
+3. Khi xem lại, chọn đúng tấm cần chụp thay; các ô khác giữ nguyên. Căn ảnh rồi xác nhận để lưu và lấy QR.
+4. Khách quét cùng QR `/p/:token` để tải strip, từng ảnh đã chốt hoặc bản story 9:16. Chỉ ảnh cuối cùng được đưa vào gói; liên kết cũ chỉ có strip vẫn tải như trước. QR hết hạn sau 48 giờ.
+
+**Nhân viên:** mở `/staff` và nhập PIN từ `PRINT_STAFF_PIN`. Trong tab chụp trên laptop, bấm **Ghép staff**, nhập PIN rồi quét QR hoặc nhập mã ở mục **Booth trực tiếp**. Video không tiếng, lấy từ camera laptop; staff có thể chụp tay, hủy, chụp lại một ô, đổi camera hoặc tạm tắt cử chỉ. Khi nguồn camera đổi, ảnh đã chụp giữ nguyên. **Hàng đợi in** giữ lệnh in và nhịp mặc định 5/15 giây; nút kiểm tra camera tại đó chỉ kiểm thiết bị đang mở trang.
+
+**Khung ảnh:** chọn 2/4/6 ô, tải PNG không xen kẽ, có vùng trong suốt (tối đa 8 MiB, cạnh không quá 4096 px và tổng không quá 8 triệu pixel), kéo hoặc nhập tọa độ rồi xem thử. Lưu nháp chưa hiển thị cho khách. Xuất bản đưa khung vào menu; ẩn chỉ loại khỏi lượt mới. Sao lưu thư mục `frames` bên trong `PHOTOBOOTH_DATA_DIR` cùng dữ liệu booth. Không sửa/xóa thủ công file phiên bản khi đang phục vụ lượt chụp.
 
 **Điện thoại CLB:** ở trang chọn khung trên laptop, mở phần ghép điện thoại và dùng điện thoại CLB quét mã điều khiển. Mở trang qua địa chỉ HTTPS công khai của server để dùng khác Wi-Fi. Mã điều khiển chỉ dành cho CLB, không phải mã nhận ảnh. Không cần ghép lại mỗi lượt. Khi mất kết nối, dùng dấu S hoặc nút trên laptop.
 
 **Triển khai:** chạy một tiến trình Node cho cả API và web, gắn lưu trữ bền vững cho `api/data` (hoặc `PHOTOBOOTH_DATA_DIR`). Lượt ghép ảnh và thao tác sửa trực tiếp cần giữ tab laptop đang mở. Để bật in, đặt `PRINT_STAFF_PIN` trong môi trường **server**; không đưa PIN vào `VITE_*`, Git hay mã QR. Tải ảnh không cần máy in hoặc PIN.
+
+### Sự kiện: lưu trên Windows, QR qua Cloudflare Tunnel
+
+1. Tạo một [Cloudflare Tunnel có hostname cố định](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/) và đặt origin `http://127.0.0.1:8787`. Tunnel không cần mở cổng router. Chỉ công khai GET/HEAD `/p/*`, `/remote`, `/api/sessions/*` và asset cần thiết; chỉ cho phép POST `/api/remote/claim`, `/api/remote/status` và `/api/remote/start` cho điện thoại. Chặn các đường dẫn/phương thức còn lại ở lớp proxy hoặc Cloudflare; giữ `/staff`, `/api/staff/*`, `/api/print`, `/api/lan` và mọi thao tác ghi ảnh chỉ dùng local. Không bật cache cho `/p/*` hoặc `/api/*`.
+2. Trên laptop cắm Canon, tạo thư mục dữ liệu ngoài repo, ví dụ `%LOCALAPPDATA%\RBSPhotobooth\data`. Đặt `PHOTOBOOTH_HOST=127.0.0.1`, `PHOTOBOOTH_DATA_DIR` trỏ tới thư mục đó và `PUBLIC_BASE_URL` bằng URL HTTPS công khai. Đặt `PRINT_STAFF_PIN` và `CANON_PRINTER_NAME` trong môi trường tiến trình; không đưa PIN vào repo. Chạy `npm run build`, rồi `npm start` trong phiên đăng nhập Windows có driver máy in.
+
+**Checklist nghiệm thu trước khi phát QR cho khách** (dùng ảnh thử, không dùng ảnh khách):
+
+- [ ] Trên laptop, mở `http://127.0.0.1:8787`, chụp ảnh và in. Xác nhận Canon ra ảnh đúng khổ, không chỉ thấy job trong hàng đợi.
+- [ ] Chạy `npm audit --omit=dev --prefix api` và `npm audit --omit=dev --prefix web`; vá cảnh báo mức cao trước khi mở tunnel.
+- [ ] Kiểm tra allowlist và rule **Bypass cache** rồi bật tunnel để thử. Tắt Wi-Fi trên điện thoại, dùng 4G quét QR và tải JPEG. Gọi lại URL strip (`/image`) và tệp trong bộ ảnh (`/bundle/story.jpg`) ít nhất hai lần: phản hồi phải có `Cache-Control: no-store` và không có `CF-Cache-Status: HIT`.
+- [ ] Cũng qua 4G, quét mã ghép riêng của CLB và bấm chụp. Xác nhận laptop đếm ngược. Kiểm tra `/staff`, `/api/staff/*`, `/api/print` và thao tác ghi ảnh bị chặn ở proxy, không chỉ bị API từ chối do thiếu PIN.
+- [ ] Ngắt Internet trên laptop, giữ Canon cắm USB. Chụp và in lượt mới qua localhost; QR công khai chưa tải được. Kết nối lại, dùng 4G quét lại đúng QR của lượt đó và tải ảnh.
+
+QR công khai cần laptop và tunnel online; giữ máy chạy nếu muốn khách tiếp tục tải ảnh.
+
+**Staff từ điện thoại:** dùng HTTPS nội bộ cùng mạng hoặc hostname staff riêng có kiểm soát truy cập, trỏ về cùng Fastify với laptop. Đặt `STAFF_ORIGIN` là origin HTTPS staff (không phải hostname QR) để QR ghép mở đúng trang. Chỉ cho truy cập `/staff` và `/api/staff/*` qua đường staff, kèm asset tĩnh của app; giữ allowlist QR public như trên. Giữ tab booth mở; nếu không nhìn được video, kiểm Wi-Fi có cô lập thiết bị hay không. WebRTC ưu tiên truyền trực tiếp; tùy chọn `STAFF_STUN_URL`, `STAFF_TURN_URL`, `STAFF_TURN_SECRET` cấu hình trên API để dùng STUN/TURN (TURN REST credential ngắn hạn). Tunnel HTTP không thay TURN. Không đưa secret vào Vite hoặc repo.
+
+**Nghiệm thu trước sự kiện:** thử trên Safari iOS, Chrome Android và máy tính staff; kiểm video không tiếng, ảnh từng ô và mất mạng staff không tự chụp lại. Rút USB khi đang đếm ngược, đổi nguồn rồi xác nhận đúng ô còn thiếu và tải QR. Kiểm khóa PIN dừng video và hostname QR public từ chối `/staff`/`/api/staff/*`. Chỉ công bố hỗ trợ 4G sau khi thử relay thật. Test tự động: `npm run build`, `npm test`, `npx playwright test`. Camera giả không thay nghiệm thu điện thoại, USB, Canon hoặc 4G thật.
+
+Ảnh lưu trên SSD laptop, không dùng cloud storage. Cloudflare chuyển tiếp dữ liệu khi khách mở QR. Link hết hạn sau 48 giờ; kiểm tra và dọn riêng bản sao trong `print-queue` theo chính sách sự kiện, sau khi đối soát các lệnh in.
 
 ### Cấu hình in ảnh trên Windows (Canon SELPHY CP1000)
 

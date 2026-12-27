@@ -4,9 +4,8 @@ import type { Pt } from './geom'
 const INDEX_TIP = 8
 const TIPS = [8, 12, 16, 20]
 const PALM = [0, 5, 9, 13, 17]
-const WASM = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.0.1/wasm'
-const MODEL =
-  'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'
+const WASM = '/hand-runtime/wasm'
+const MODEL = '/hand-runtime/hand_landmarker.task'
 
 let landmarker: HandLandmarker | null = null
 
@@ -16,6 +15,9 @@ export type TrackedHand = {
   tips: Pt[]
   tipCentroid: Pt
   palm: Pt
+  knuckles: Pt[]
+  joints: Pt[]
+  thumb: Pt
 }
 
 export async function createHandLandmarker(): Promise<HandLandmarker> {
@@ -68,12 +70,15 @@ export function getTrackedHands(
   const out: TrackedHand[] = []
   for (let i = 0; i < result.landmarks.length; i++) {
     const hand = result.landmarks[i]
+    if (hand.length !== 21 || !hand.every(p => Number.isFinite(p.x) && Number.isFinite(p.y))) continue
     const wrist = lmToPt(hand, 0, width, height)
     const tips = TIPS.map((t) => lmToPt(hand, t, width, height))
     const palm = mean(PALM.map((t) => lmToPt(hand, t, width, height)))
     const raw = result.handedness?.[i]?.[0]?.categoryName ?? 'Hand'
     const label = raw === 'Left' ? 'Right' : raw === 'Right' ? 'Left' : raw
-    out.push({ label, wrist, tips, tipCentroid: mean(tips), palm })
+    const knuckles = PALM.slice(1).map(i => lmToPt(hand, i, width, height))
+    const joints = [6, 10, 14, 18].map(i => lmToPt(hand, i, width, height))
+    out.push({ label, wrist, tips, tipCentroid: mean(tips), palm, knuckles, joints, thumb: lmToPt(hand, 4, width, height) })
   }
   return out
 }

@@ -36,8 +36,9 @@ const cache = new Map<
   { art: HTMLCanvasElement; overlay: HTMLCanvasElement; slots: Rect[] }
 >()
 
-export async function loadTemplateAssets(template: Template) {
-  const hit = cache.get(template.id)
+export async function loadTemplateAssets(template: Template, options: { cache?: boolean } = {}) {
+  const key = `${template.id}:${template.version ?? 0}:${template.src}`
+  const hit = options.cache !== false ? cache.get(key) : null
   if (hit) return hit
 
   const img = await loadImage(template.src)
@@ -49,7 +50,7 @@ export async function loadTemplateAssets(template: Template) {
 
   if (template.kind === 'strip') {
     slots = resolveTemplateSlots(template, art)
-    overlay = overlayFromGreySlots(art, slots, template.photoSlotMode)
+    overlay = template.photoSlotMode === 'alpha' ? art : overlayFromGreySlots(art, slots, template.photoSlotMode)
   } else {
     overlay = buildOverlayCanvas(
       art,
@@ -60,7 +61,10 @@ export async function loadTemplateAssets(template: Template) {
   }
 
   const packed = { art, overlay, slots }
-  cache.set(template.id, packed)
+  if (options.cache !== false) {
+    if (cache.size >= 12) cache.delete(cache.keys().next().value!)
+    cache.set(key, packed)
+  }
   return packed
 }
 

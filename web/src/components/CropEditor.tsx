@@ -15,6 +15,7 @@ type Props = {
   error: string | null
   onActiveIndexChange: (index: number) => void
   onCropChange: (index: number, crop: CropRect) => void
+  onRetake?: (index: number) => void
   onDone: () => void
   onClose: () => void
 }
@@ -34,6 +35,7 @@ export default function CropEditor({
   error,
   onActiveIndexChange,
   onCropChange,
+  onRetake,
   onDone,
   onClose,
 }: Props) {
@@ -251,9 +253,14 @@ export default function CropEditor({
           >
             RESET
           </button>
+          {onRetake && (
+            <button type="button" className="crop-action pause" onClick={() => onRetake(activeIndex)} disabled={busy}>
+              RETAKE SHOT {activeIndex + 1}
+            </button>
+          )}
           <button
             type="button"
-            className="crop-action pause"
+            className="crop-action ghost"
             onClick={onClose}
             disabled={busy}
           >

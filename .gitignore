@@ -9,6 +9,8 @@ captures/*.png
 *.log
 web/node_modules/
 web/dist/
+/test-results/
+/playwright-report/
 api/node_modules/
 api/data/sessions/*
 !api/data/sessions/.gitkeep
@@ -16,3 +18,5 @@ api/data/print-queue/*
 !api/data/print-queue/.gitkeep
 api/data/remote-pairs.json
 api/data/remote-pairs.json.tmp
+api/data/print-jobs/
+api/data/capture-settings.json*

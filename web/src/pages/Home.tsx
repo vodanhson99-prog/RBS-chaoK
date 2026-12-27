@@ -1,47 +1,44 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import PixelTitle from '../components/PixelTitle'
-import NikonHelp from '../components/NikonHelp'
 import TetBackdrop from '../components/TetBackdrop'
-import TiltCard from '../components/TiltCard'
-import TypeLines from '../components/TypeLines'
+import './frame-library.css'
 import { loadTemplateAssets } from '../lib/compose'
 import { TEMPLATES } from '../lib/templates'
-import { CAPTURE_INTERVAL_SECONDS, COUNTDOWN_SECONDS } from '../lib/sPose'
-
-const HOWTO = [
-  'Đứng trước camera, giơ hai bàn tay.',
-  'Tay trên cong sang trái, tay dưới cong sang phải — tạo chữ S lật ngược.',
-  `Giữ pose khoảng nửa giây để khóa, đếm ${COUNTDOWN_SECONDS} giây rồi máy tự chụp. Có thể hạ tay để tạo dáng.`,
-  `Strip nhiều ảnh: giơ chữ S lật ngược một lần, rồi tạo dáng; mỗi ảnh cách nhau ${CAPTURE_INTERVAL_SECONDS} giây.`,
-]
+import { listFrames } from '../lib/frameCatalog'
+import { setTheme, type Theme } from '../lib/theme'
+import './theme-picker.css'
+import { RemotePairing } from './Remote'
 
 export default function Home() {
   const [previews, setPreviews] = useState<Record<string, string>>({})
-  const frameGridRef = useRef<HTMLDivElement>(null)
+  const [frames, setFrames] = useState(TEMPLATES)
+  const [lastFrame, setLastFrame] = useState(() => {
+    try { return sessionStorage.getItem('rbs:last-frame') } catch { return null }
+  })
 
   useEffect(() => {
-    let alive = true
-    ;(async () => {
-      const next: Record<string, string> = {}
-      for (const t of TEMPLATES.filter((template) => template.kind === 'strip')) {
-        const { overlay } = await loadTemplateAssets(t)
-        next[t.id] = overlay.toDataURL('image/png')
+    const controller = new AbortController()
+    void listFrames(controller.signal).then(async catalog => {
+      if (controller.signal.aborted) return
+      setFrames(catalog)
+      // ponytail: previews load in order to bound decoding memory; add a small pool if events use many frames.
+      for (const frame of catalog) {
+        if (controller.signal.aborted) break
+        try {
+          const src = frame.photoSlotMode === 'alpha' ? frame.src : (await loadTemplateAssets(frame)).overlay.toDataURL('image/png')
+          if (!controller.signal.aborted) setPreviews(p => ({ ...p, [frame.id]: src }))
+        } catch { if (!controller.signal.aborted) setPreviews(p => ({ ...p, [frame.id]: '' })) }
       }
-      if (alive) setPreviews(next)
-    })()
-    return () => {
-      alive = false
-    }
+    }).catch(() => {})
+    return () => controller.abort()
   }, [])
 
-  const activeTemplates = TEMPLATES.filter((template) => template.kind === 'strip')
+  const activeTemplates = frames.filter((template) => template.kind === 'strip')
 
-  const scrollFrames = (direction: 'next' | 'previous') => {
-    frameGridRef.current?.scrollBy({
-      left: direction === 'next' ? frameGridRef.current.clientWidth * 0.82 : -frameGridRef.current.clientWidth * 0.82,
-      behavior: 'smooth',
-    })
+  function markFrame(id: string) {
+    setLastFrame(id)
+    try { sessionStorage.setItem('rbs:last-frame', id) } catch { /* Optional visual marker only. */ }
   }
 
   return (
@@ -57,95 +54,55 @@ export default function Home() {
         <span className="sp heart" style={{ left: '92%', top: '58%' }}>♥</span>
       </div>
 
+      <div className="theme-picker" role="radiogroup" aria-label="Giao diện">
+        {(['tet', 'lab'] as const).map((theme: Theme) => (
+          <label key={theme}>
+            <input type="radio" name="booth-theme" value={theme}
+              defaultChecked={(document.documentElement.dataset.theme ?? 'tet') === theme}
+              onChange={() => setTheme(theme)} />
+            <span>{theme === 'tet' ? 'Tết' : 'RBS Lab'}</span>
+          </label>
+        ))}
+      </div>
       <header className="booth-hero">
         <PixelTitle text="RBS PUBLIC PHOTOBOOTH" />
-        <div className="meter arcade-meter" aria-hidden="true">
-          <span className="meter-fill" />
-        </div>
       </header>
 
       <div className="booth-layout">
         <section className="win main-win">
-          <header className="win-bar">
-            <span>SELECT FRAME</span>
-            <span className="win-dots" aria-hidden="true">
-              <i />
-              <i />
-              <i />
-            </span>
-          </header>
+          <header className="win-bar">SELECT FRAME</header>
           <div className="win-body frame-library">
+            <RemotePairing />
             <div className="frame-panel is-strip">
               <div className="frame-panel-heading">
-                <div>
-                  <h2>PHOTO STRIPS</h2>
-                </div>
-                <button
-                  type="button"
-                  className="frame-panel-next"
-                  aria-label="Show more photo strips"
-                  onClick={() => scrollFrames('next')}
-                >
-                  <svg className="pixel-arrow" viewBox="0 0 24 16" aria-hidden="true">
-                    <path d="M1 6h12V1l10 7-10 7v-5H1z" />
-                  </svg>
-                </button>
+                <h2 id="frame-library-title">PHOTO STRIPS</h2>
+                <span>{activeTemplates.length} frames</span>
               </div>
 
-              <div className="frame-grid" ref={frameGridRef}>
+              <div className="frame-grid" role="region" aria-labelledby="frame-library-title">
                 {activeTemplates.map((template) => (
-                  <TiltCard key={template.id} className="frame-tile">
-                    <Link className="card frame-card" to={`/booth/${template.id}`}>
-                      <div className={`thumb ${template.kind}`}>
-                        {previews[template.id] ? (
-                          <img src={previews[template.id]} alt={template.name} />
-                        ) : (
-                          <span>Loading…</span>
-                        )}
-                      </div>
-                      <div className="meta">
-                        <strong>{template.name}</strong>
-                        <span>{template.photoSlots?.length ?? 6} shots · vertical</span>
-                      </div>
-                    </Link>
-                  </TiltCard>
+                  <Link key={template.id} className="card frame-card" to={`/booth/${template.id}`}
+                    data-selected={lastFrame === template.id || undefined}
+                    onClick={() => markFrame(template.id)}>
+                    <div className={`thumb ${template.kind}`}>
+                      {previews[template.id] ? <img src={previews[template.id]} alt="" onError={() => setPreviews(p => ({ ...p, [template.id]: '' }))} />
+                        : <span>{previews[template.id] === '' ? 'Không tải được ảnh khung' : 'Loading…'}</span>}
+                      {lastFrame === template.id && <span className="frame-check" role="img" aria-label="Last selected">
+                        <svg viewBox="0 0 12 10" aria-hidden="true"><path fill="currentColor" d="M0 4h2v2h2v2h2V6h2V4h2V2h2V0H9v2H7v2H5v2H4V4H2V2H0z" /></svg>
+                      </span>}
+                    </div>
+                    <div className="meta">
+                      <strong>{template.name}</strong>
+                      <span>{template.photoSlots?.length ?? 6} shots</span>
+                    </div>
+                  </Link>
                 ))}
               </div>
             </div>
           </div>
         </section>
-
-        <aside className="booth-side">
-          <section className="win arcade-panel">
-            <header className="win-bar">HOW TO PLAY</header>
-            <div className="win-body">
-              <TypeLines lines={[...HOWTO]} />
-              <NikonHelp platform={navigator.userAgent} />
-            </div>
-          </section>
-          <section className="win arcade-panel">
-            <header className="win-bar">INFORMATION</header>
-            <div className="win-body info-body">
-              <p>
-                <strong>EVENT</strong>
-                <span>Chao K42 Soc Son</span>
-              </p>
-              <p>
-                <strong>LOCATION</strong>
-                <span>Soc Son High School</span>
-              </p>
-              <p>
-                <strong>ACTIVITY</strong>
-                <span>RBS Mini Photobooth</span>
-              </p>
-            </div>
-          </section>
-        </aside>
       </div>
 
-      <footer className="credit">
-        <p className="credit-box">Robotics Soc Son</p>
-      </footer>
       <div className="cloud-band" aria-hidden="true" />
     </main>
   )

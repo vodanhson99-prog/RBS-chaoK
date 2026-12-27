@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 64" shape-rendering="crispEdges">
+  <title>Waving workshop rover</title>
+  <!-- Ground and two little tracks left behind the wheels. -->
+  <path fill="#c5dbef" d="M5 58h9v2H5zm-4 4h5v2H1zm17-1h49v2H18z"/>
+  <!-- Aerial, helmet shell, recessed face and earpiece. -->
+  <path fill="#163b70" d="M29 3h5v5h-1v7h16v2h7v3h3v16h-3v3h-9v5H28v-5h-8v-4h-5V21h5v-5h9v-2h2V8h-2z"/>
+  <path fill="#5198e1" d="M30 4h3v2h-3zM17 23h3v10h-3zm5-4h5v16h-5zm8 20h15v3H30z"/>
+  <path fill="#e5f3ff" d="M27 17h21v2h6v2h3v13h-3v3H27v-2h-2V20h2z"/>
+  <path fill="#8ebce7" d="M27 33h27v2H32v2h-5zm24-13h3v2h-3z"/>
+  <path fill="#163b70" d="M30 22h23v2h2v7h-2v2H30v-2h-2v-7h2z"/>
+  <path fill="#e5f3ff" d="M33 24h4v4h-4zm14 0h4v4h-4zm-8 4h2v1h3v-1h2v2h-2v1h-3v-1h-2z"/>
+  <!-- Right claw, held open in greeting. -->
+  <path fill="#163b70" d="M52 43h7v-3h3v-7h-2v-6h2v-3h3v7h5v-7h3v3h2v7h-3v3h-4v8h-4v4H52z"/>
+  <path fill="#8ebce7" d="M62 27h1v6h9v-5h1v5h-2v2h-7v-2h-2zm2 10h2v6h-3v3h-5v-2h3v-3h3z"/>
+  <!-- Battery box above the wheel assembly. -->
+  <path fill="#163b70" d="M19 39h36v3h4v10h-3v4H18v-2h-4V44h2v-3h3z"/>
+  <path fill="#5198e1" d="M20 42h10v10H17v-7h3z"/>
+  <path fill="#e5f3ff" d="M29 41h25v3h3v6H29z"/>
+  <path fill="#163b70" d="M20 45h5v2h-5zm0 4h5v2h-5zm12-4h3v3h-3zm15 0h7v2h-7z"/>
+  <path fill="#5198e1" d="M37 45h3v3h-3z"/>
+  <!-- Two matching treaded wheels with pale hubs. -->
+  <g id="wheel">
+    <path fill="#163b70" d="M20 48h9v2h3v3h2v5h-2v3h-3v2h-9v-2h-3v-3h-2v-5h2v-3h3z"/>
+    <path fill="#5198e1" d="M21 51h7v2h2v5h-2v2h-7v-2h-2v-5h2z"/>
+    <path fill="#e5f3ff" d="M22 53h5v4h-5z"/>
+  </g>
+  <use href="#wheel" x="25"/>
+</svg>

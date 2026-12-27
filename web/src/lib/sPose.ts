@@ -3,85 +3,85 @@ import type { TrackedHand } from './hands'
 
 export const COUNTDOWN_SECONDS = 5
 export const CAPTURE_INTERVAL_SECONDS = 15
-export const POSE_DWELL_SECONDS = 0.65
+export const POSE_DWELL_SECONDS = 0.55
+const TRACK_GRACE = 0.22 // seconds; tolerate a blink, never credit it as a hold
 
 export type SEval = {
   match: boolean
   score: number
   upper: TrackedHand | null
   lower: TrackedHand | null
+  hint: string
 }
 
-function clamp01(n: number) {
-  return Math.max(0, Math.min(1, n))
+// Middle two of four fingers: one occluded pinky or jumping fingertip cannot steer a hand.
+function median4(values: number[]) {
+  values.sort((a, b) => a - b)
+  return (values[1] + values[2]) / 2
 }
 
-/** Inverted S (Ƨ): upper hand curves left, lower hand curves right. */
-export function evaluateInvertedS(
-  hands: TrackedHand[],
-  frameW: number,
-  frameH: number,
-): SEval {
-  if (hands.length < 2) {
-    return { match: false, score: hands.length * 0.2, upper: hands[0] ?? null, lower: null }
-  }
+function measure(hand: TrackedHand, sign: number) {
+  const scale = median4(hand.knuckles.map(p => dist(hand.wrist, p)))
+  const dx = sign * median4(hand.tips.map(p => p.x - hand.wrist.x))
+  const dy = median4(hand.tips.map(p => p.y - hand.wrist.y))
+  const reach = Math.hypot(dx, dy)
+  const opening = median4(hand.tips.map(p => dist(hand.thumb, p)))
+  // Straight fingers on a flat palm have no bend at the middle joint. Use a
+  // broad screen-space check only for long fingers, not for foreshortened hands.
+  const bend = median4(hand.tips.map((tip, i) => {
+    const base = hand.knuckles[i], joint = hand.joints[i]
+    return (dist(base, joint) + dist(joint, tip) - dist(base, tip)) / scale
+  }))
+  return { scale, direction: dx / Math.max(1, reach), extent: reach / scale, opening: opening / scale, bend }
+}
 
-  const sorted = [...hands].sort((a, b) => a.wrist.y - b.wrist.y)
-  const upper = sorted[0]
-  const lower = sorted[sorted.length - 1]
-  const dy = (lower.wrist.y - upper.wrist.y) / frameH
-  const dx = Math.abs(upper.wrist.x - lower.wrist.x) / frameW
-
-  const span = Math.min(frameW, frameH)
-  const upperReach = dist(upper.wrist, upper.tipCentroid) / span
-  const lowerReach = dist(lower.wrist, lower.tipCentroid) / span
-  const upperBias = (upper.tipCentroid.x - upper.wrist.x) / frameW
-  const lowerBias = (lower.tipCentroid.x - lower.wrist.x) / frameW
-
-  const vertical = dy >= 0.1 && dy <= 0.48 ? clamp01(1 - Math.abs(dy - 0.22) / 0.22) : 0
-  const stacked = dx < 0.32 ? clamp01(1 - dx / 0.32) : 0
-  const open = upperReach > 0.045 && lowerReach > 0.045 ? 1 : 0
-  // Ƨ: top opens left, bottom opens right
-  const upperLeft = upperBias < -0.025 ? clamp01((-upperBias - 0.025) / 0.08) : 0
-  const lowerRight = lowerBias > 0.025 ? clamp01((lowerBias - 0.025) / 0.08) : 0
-  const opposite = upperBias < 0 && lowerBias > 0 ? 1 : 0
-
-  const score = vertical * 0.22 + stacked * 0.18 + open * 0.15 + upperLeft * 0.2 + lowerRight * 0.2 + opposite * 0.05
-  const match = score >= 0.62 && opposite === 1 && open === 1 && dy >= 0.1 && dx < 0.32
-
-  return { match, score, upper, lower }
+/** Input is already mirrored by the capture loop. Left/right mean what guests see. */
+export function evaluateInvertedS(hands: TrackedHand[], frameW: number, frameH: number): SEval {
+  const [upper, lower] = [...hands].sort((a, b) => a.palm.y - b.palm.y)
+  const result = (hint: string, score = 0, match = false): SEval => ({ upper: upper ?? null, lower: lower ?? null, hint, score, match })
+  if (!lower) return result('Show both hands or press START')
+  const top = measure(upper, -1), bottom = measure(lower, 1)
+  const span = (top.scale + bottom.scale) / 2
+  if (Math.min(top.scale, bottom.scale) < Math.max(5, Math.min(frameW, frameH) * 0.012)) return result('Bring both hands closer to the camera')
+  const dy = (lower.palm.y - upper.palm.y) / span
+  const dx = Math.abs(lower.wrist.x - upper.wrist.x) / span
+  if (dy < 0.45 || dy > 5.8 || dx > 3) return result('Stack one hand above the other, not side by side')
+  if ([top, bottom].some(h => h.extent < 0.83 || h.opening < 0.38 || (h.extent > 1.65 && h.bend < 0.025))) return result('Open both hands into loose curves')
+  // Require *both* hands to point outward. Placement alone cannot compensate for a wrong direction.
+  const direction = Math.min(top.direction, bottom.direction)
+  if (direction < 0.40) return result(top.direction < bottom.direction ? 'Turn the upper fingertips left' : 'Turn the lower fingertips right')
+  return result('Hold the inverted S', direction, true)
 }
 
 export class STrigger {
   locked = false
-  private dwellStart: number | null = null
-  private lostAt: number | null = null
+  private held = 0
+  private lastFrame: number | null = null
+  private lastMatch: number | null = null
 
-  reset(): void {
+  private waitForRelease = false
+
+  reset(waitForRelease = false): void {
+    this.waitForRelease = waitForRelease
     this.locked = false
-    this.dwellStart = null
-    this.lostAt = null
+    this.held = 0
+    this.lastFrame = this.lastMatch = null
   }
 
-  dwellProgress(now: number): number {
-    if (this.locked || this.dwellStart === null) return this.locked ? 1 : 0
-    return Math.min(1, (now - this.dwellStart) / POSE_DWELL_SECONDS)
-  }
+  dwellProgress(): number { return Math.min(1, this.held / POSE_DWELL_SECONDS) }
 
   update(match: boolean, now: number): void {
-    if (this.locked) return
-    if (!match) {
-      if (this.lostAt === null) this.lostAt = now
-      if (now - this.lostAt > 0.2) this.dwellStart = null
+    if (this.waitForRelease) {
+      if (!match) this.waitForRelease = false
       return
     }
-    if (this.lostAt !== null && this.dwellStart !== null) {
-      const gap = now - this.lostAt
-      if (gap > 0.2) this.dwellStart = null
-      else this.dwellStart += gap
+    if (this.locked) return
+    if (this.lastMatch !== null && (now - this.lastMatch > TRACK_GRACE || now < this.lastMatch)) this.reset()
+    if (match) {
+      if (this.lastFrame !== null && this.lastFrame === this.lastMatch) this.held += now - this.lastFrame
+      this.lastMatch = now
+      this.locked = this.held >= POSE_DWELL_SECONDS
     }
-    this.lostAt = null
-    if (this.dwellStart === null) this.dwellStart = now
-    if (now - this.dwellStart >= POSE_DWELL_SECONDS) this.locked = true
+    this.lastFrame = now
   }
 }

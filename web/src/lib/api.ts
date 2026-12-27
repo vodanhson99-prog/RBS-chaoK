@@ -72,6 +72,19 @@ export function sessionImageUrl(token: string): string {
   return `/api/sessions/${encodeURIComponent(token)}/image`
 }
 
+export function photoPackUrl(token: string, asset?: 'all.zip' | 'story.jpg' | `photo-${number}.jpg`) {
+  return `/api/sessions/${encodeURIComponent(token)}/bundle${asset ? `/${asset}` : ''}`
+}
+
+export async function fetchPhotoCount(token: string, signal: AbortSignal): Promise<number> {
+  const res = await fetch(photoPackUrl(token), { cache: 'no-store', signal })
+  if (res.status === 404) return 0 // Older booths serve only the strip.
+  if (!res.ok) throw new Error('Could not load photo list')
+  const { photoCount } = await res.json()
+  if (!Number.isInteger(photoCount) || photoCount < 0 || photoCount > 6) throw new Error('Invalid photo list')
+  return photoCount
+}
+
 export type PrintJobResult = {
   ok: boolean
   file?: string

@@ -86,7 +86,7 @@ export function drawBoothOverlay(
   }
 
   if (countdown && countdown > 0) {
-    ctx.font = '800 160px "Press Start 2P", monospace'
+    ctx.font = 'bold 160px VT323, monospace'
     const t = String(countdown)
     const m = ctx.measureText(t)
     ctx.strokeStyle = '#000'
