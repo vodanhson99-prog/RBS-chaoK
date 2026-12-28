@@ -176,12 +176,9 @@ app.put('/api/sessions/:token/image', async (req, reply) => {
 let servingWeb = false
 try {
   await fs.access(path.join(WEB_DIST, 'index.html'))
-  await app.register(fastifyStatic, {
-    root: WEB_DIST,
-    wildcard: false,
-  })
+  await app.register(fastifyStatic, { root: WEB_DIST })
   app.setNotFoundHandler((req, reply) => {
-    if (req.url.startsWith('/api') || (req.method !== 'GET' && req.method !== 'HEAD')) {
+    if (req.url.startsWith('/api') || req.url.startsWith('/assets/') || (req.method !== 'GET' && req.method !== 'HEAD')) {
       return reply.code(404).send({ error: 'not found' })
     }
     return reply.sendFile('index.html')
