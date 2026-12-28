@@ -1,7 +1,8 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { validJpeg } from './bundle.mjs'
@@ -20,7 +21,13 @@ async function printImage(image, printer) {
   await run('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-ImagePath', image, '-PrinterName', printer], { timeout: 120_000 })
 }
 
-export async function registerStaff(app, { root, atomicWrite, readSession, sendToPrinter = printImage, registerLive, registerFrames, now = Date.now }) {
+async function openInExplorer(directory) {
+  const child = spawn(path.join(process.env.SystemRoot, 'explorer.exe'), [directory], { stdio: 'ignore' })
+  await once(child, 'spawn')
+  child.unref()
+}
+
+export async function registerStaff(app, { root, atomicWrite, readSession, sendToPrinter = printImage, openFolder = process.platform === 'win32' ? openInExplorer : null, registerLive, registerFrames, now = Date.now }) {
   const queue = path.resolve(root, 'print-queue')
   const records = path.resolve(root, 'print-jobs')
   const settingsPath = path.resolve(root, 'capture-settings.json')
@@ -212,7 +219,14 @@ export async function registerStaff(app, { root, atomicWrite, readSession, sendT
       if (job) jobs.push({ id: job.id, name: job.name, ...(job.displayName && { displayName: job.displayName }), file: nameOf(job), createdAt: job.createdAt, attempts: job.attempts,
         status: job.status === 'sending' && !active.has(job.id) ? 'unconfirmed' : job.status })
     }
-    return { printerName: printer || null, captureIntervalSeconds: await interval(), jobs }
+    return { printerName: printer || null, canOpenFolder: Boolean(openFolder), captureIntervalSeconds: await interval(), jobs }
+  })
+  app.post('/api/staff/open-print-folder', async (req, reply) => {
+    if (!authorized(req, reply)) return
+    if (!openFolder) return fail(reply, 503, 'Chỉ mở được thư mục trên máy booth Windows.')
+    try { await openFolder(queue) }
+    catch { return fail(reply, 503, 'Không mở được File Explorer. Hãy mở thư mục print-queue trực tiếp trên máy booth.') }
+    return { ok: true }
   })
   app.put('/api/staff/settings', async (req, reply) => {
     if (!authorized(req, reply)) return

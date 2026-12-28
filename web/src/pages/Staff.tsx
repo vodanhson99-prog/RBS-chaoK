@@ -5,7 +5,7 @@ import { StaffLive } from '../components/StaffLive'
 import './staff.css'
 
 type JobState = 'requested' | 'sending' | 'sent' | 'printed' | 'failed' | 'manual' | 'unconfirmed'
-type Status = { printerName: string | null; captureIntervalSeconds: 5 | 15; jobs: { id: string; name: string; displayName?: string; file: string; createdAt: string; status: JobState }[] }
+type Status = { printerName: string | null; canOpenFolder: boolean; captureIntervalSeconds: 5 | 15; jobs: { id: string; name: string; displayName?: string; file: string; createdAt: string; status: JobState }[] }
 const labels: Record<JobState, string> = { requested: 'Chờ xác nhận thanh toán', sending: 'Đang gửi', sent: 'Đã gửi máy in', printed: 'Nhân viên đã xác nhận', failed: 'Gửi thất bại', manual: 'Chờ in thủ công', unconfirmed: 'Cần kiểm tra máy in' }
 
 function CameraCheck() {
@@ -140,6 +140,10 @@ export default function Staff() {
     </form> : section === 'jobs' && <div className="staff-workspace">
       <section className="staff-jobs"><div className="staff-section-head"><h2>Hàng đợi in</h2><button type="button" disabled={busy} onClick={() => void action(refresh)}>Làm mới</button></div>
         <p>{status.printerName ? <>Máy in đã cấu hình: <strong>{status.printerName}</strong></> : 'In thủ công · Chưa cấu hình máy in tự động.'}</p>
+        {status.canOpenFolder && <button type="button" disabled={busy} onClick={() => void action(async () => {
+          await request('open-print-folder', 'POST')
+          setNote('Đã gửi lệnh mở thư mục in trên máy booth.')
+        })}>Mở thư mục in trên máy booth</button>}
         {queueStale && <p role="status">Chưa cập nhật được hàng đợi. Bấm Làm mới để thử lại.</p>}
         {status.jobs.length ? <ol>{status.jobs.map(job => <li key={job.id}>
           <div><strong>{job.displayName || job.name}</strong><small>{new Date(job.createdAt).toLocaleString('vi-VN')}</small>

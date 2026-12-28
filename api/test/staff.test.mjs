@@ -7,14 +7,14 @@ import Fastify from 'fastify'
 import { registerStaff } from '../staff.mjs'
 
 // No hardware or subprocess. Every printer outcome below comes from an injected stub.
-async function booth(t, sendToPrinter, printerName = 'Test queue') {
+async function booth(t, sendToPrinter, printerName = 'Test queue', openFolder) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'staff-test-'))
   process.env.PRINT_STAFF_PIN = 'unit-only-pin'
   process.env.CANON_PRINTER_NAME = printerName
   const image = path.join(root, 'sessions', 'guestTOKEN123.jpg')
   await fs.mkdir(path.dirname(image)); await fs.writeFile(image, 'frozen queue image')
   const app = Fastify()
-  const options = { root, readSession: async id => id === 'guestTOKEN123', atomicWrite: fs.writeFile, sendToPrinter }
+  const options = { root, readSession: async id => id === 'guestTOKEN123', atomicWrite: fs.writeFile, sendToPrinter, openFolder }
   const interval = await registerStaff(app, options)
   app.get('/api/health', async () => ({ captureIntervalSeconds: await interval() }))
   t.after(async () => { await app.close(); await fs.rm(root, { recursive: true, force: true }) })
@@ -45,6 +45,18 @@ test('authentication protects all staff operations, shared throttle, no PIN fall
   for (let i=0; i<5; i++) assert.equal((await req('POST', i % 2 ? '/api/print' : '/api/staff/login', { pin: 'wrong' })).statusCode, 403)
   const blocked = await req('POST', '/api/staff/login', { pin: process.env.PRINT_STAFF_PIN })
   assert.equal(blocked.statusCode, 429); assert.ok(Number(blocked.headers['retry-after']) > 0)
+})
+
+test('only unlocked staff can open the configured print queue, not a client-selected path', async t => {
+  const opened = []
+  const { req, login, root } = await booth(t, assert.fail, '', directory => opened.push(directory))
+  const open = () => req('POST', '/api/staff/open-print-folder', { path: 'elsewhere' })
+  assert.equal((await open()).statusCode, 401)
+  await login()
+  assert.equal((await open()).statusCode, 200)
+  await req('POST', '/api/staff/lock')
+  assert.equal((await open()).statusCode, 401)
+  assert.deepEqual(opened, [path.join(root, 'print-queue')])
 })
 
 test('only 5 or 15 seconds persisted, read on restart, public health has no secrets', async t => {

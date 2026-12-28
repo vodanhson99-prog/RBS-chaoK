@@ -45,6 +45,7 @@ npm start
 
 **Yêu cầu in từ điện thoại:** Khách quét QR, chọn dải ảnh hoặc một ảnh lẻ, thêm sticker nếu muốn, nhập tên rồi gửi yêu cầu. Khách không cần PIN. Trong **Hàng đợi in**, nhân viên kiểm tra thanh toán trước khi duyệt hoặc từ chối. Máy in chỉ nhận lệnh sau khi duyệt; nếu in thủ công, dùng tệp đã lưu trong hàng đợi. Bản in giữ đúng ảnh khách gửi, không đổi ảnh gốc.
 
+**In thủ công trên Windows:** Trong `/staff` → **Hàng đợi in**, bấm **Mở thư mục in trên máy booth**. File Explorer mở trên máy chạy API, kể cả khi bấm từ điện thoại. Chọn file JPG có tên hiển thị ở yêu cầu **Chờ in thủ công**. Nút mở thư mục không gửi lệnh in.
 **Trạng thái in:** Trong **Hàng đợi in**, mỗi yêu cầu có nhãn **Chưa in** hoặc **Đã in**. In tự động chuyển sang **Đã in** khi gửi lệnh thành công, không xác nhận giấy đã ra. Nếu in thủ công, nhân viên xác nhận sau khi in; nút xác nhận không gửi thêm bản in. Trang kết quả trên booth và trang nhận ảnh qua QR tự cập nhật khi có ít nhất một bản của lượt chụp đã in.
 
 **Triển khai:** chạy một tiến trình Node cho cả API và web, gắn lưu trữ bền vững cho `api/data` (hoặc `PHOTOBOOTH_DATA_DIR`). Lượt ghép ảnh và thao tác sửa trực tiếp cần giữ tab laptop đang mở. Để bật in, đặt `PRINT_STAFF_PIN` trong môi trường **server**; không đưa PIN vào `VITE_*`, Git hay mã QR. Tải ảnh không cần máy in hoặc PIN.
