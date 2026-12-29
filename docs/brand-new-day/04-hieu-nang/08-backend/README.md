@@ -1,0 +1,72 @@
+# Backend tại quầy: giữ ảnh an toàn khi nhiều việc cùng xảy ra
+
+**Phạm vi:** một tiến trình Go trên Windows, SQLite và filesystem cục bộ, HTTP qua LAN hoặc tunnel đã chọn; không thêm broker, database server, dịch vụ lưu ảnh hay hạ tầng mới. Chưa đo máy, mạng, driver, SQLite driver hay tải thật. Con số dưới đây là **giả thuyết thử nghiệm**, không phải công suất hoặc cam kết với khách. Ưu tiên không mất ảnh, không in trùng, rồi mới tối ưu tốc độ.
+
+Đọc cùng [Session 06 về kiến trúc hệ thống](../../01-dinh-huong/session-06-kien-truc-he-thong.md) để thấy ranh giới đường vào, điểm xác nhận và phương án duy trì cùng link sau khi đóng quầy.
+
+## Điểm xuất phát từ mã cũ
+
+- [`api/server.mjs`](https://github.com/vodanhson99-prog/RBS-chaoK/blob/71d6175393fb9a9e15b03d5650c1e83fa5cdc752/api/server.mjs) giữ session bằng JSON và ảnh trên đĩa, TTL liên kết 48 giờ; `readSession` xóa ảnh/bundle/metadata hết hạn, `sweep` đọc danh sách JSON; ảnh GET dùng `readFile` đưa cả tệp vào RAM. Ghi tạm rồi rename, nhưng không thấy fsync hay transaction chung với metadata. Không suy ra đảm bảo sau mất điện. `Cache-Control: no-store` áp dụng các API nhạy cảm.
+- [`api/bundle.mjs`](https://github.com/vodanhson99-prog/RBS-chaoK/blob/71d6175393fb9a9e15b03d5650c1e83fa5cdc752/api/bundle.mjs) giới hạn bundle 12 MiB, mỗi ảnh 3 MiB và xác thực quyền sửa bằng edit key; body upload được buffer. Giới hạn này là hành vi cũ, không chứng minh giới hạn tối ưu cho bản mới.
+- [`api/staff.mjs`](https://github.com/vodanhson99-prog/RBS-chaoK/blob/71d6175393fb9a9e15b03d5650c1e83fa5cdc752/api/staff.mjs) giới hạn 64 yêu cầu in đang chờ/tải lên, tối đa 8 MiB cho ảnh yêu cầu và 60 giây tải lên; tuần tự gửi máy in bằng hàng đợi promise. Lưu `sending` trước khi gọi máy in; lỗi không rõ trở thành `unconfirmed`, không tự in lại; sau restart, `sending` không còn active được hiển thị là `unconfirmed`. `sent` được tính vào `printed` ở API trạng thái cũ: đây là **đã gửi**, không phải bằng chứng khách đã nhận giấy. `print-queue` và `print-jobs` nằm riêng khỏi session; xóa link 48 giờ không chứng minh xóa bản in.
+- [`api/print-image.ps1`](https://github.com/vodanhson99-prog/RBS-chaoK/blob/71d6175393fb9a9e15b03d5650c1e83fa5cdc752/api/print-image.ps1), [`api/staff-live.mjs`](https://github.com/vodanhson99-prog/RBS-chaoK/blob/71d6175393fb9a9e15b03d5650c1e83fa5cdc752/api/staff-live.mjs) và [`api/remote.mjs`](https://github.com/vodanhson99-prog/RBS-chaoK/blob/71d6175393fb9a9e15b03d5650c1e83fa5cdc752/api/remote.mjs) là nguồn cần đối chiếu khi chuyển luồng in và điều khiển; không mặc định tính năng hay hiệu năng cũ được giữ tự động.
+
+## HTTP: phát tệp, không nhân RAM theo số khách
+
+**Vấn đề/nguyên nhân.** Khách tải đồng thời trong lúc chụp, lưu và in có thể làm tranh chấp đĩa và RAM; đọc cả ảnh vào bộ nhớ nhân bản theo số kết nối. Tài nguyên theme công khai và ảnh riêng cần chính sách cache khác nhau.
+
+**Khuyến nghị.** Dùng Go `net/http`, file handle và streaming cho ảnh đã được cấp quyền; `ServeContent` hỗ trợ HEAD, conditional và Range khi nguồn seek được. Đóng file khi client ngắt, giới hạn số lượt đang tải và thời gian kết nối; không giữ transaction SQLite trong lúc stream. Thử 4 tải ảnh đồng thời, thêm 8 chỗ chờ có thời hạn; quá tải trả 503/`Retry-After` và thông báo thử lại, không bỏ request vô hạn. Đây là ngưỡng khởi đầu để đo, không giới hạn số khách sự kiện. Upload kiểm tra độ dài, định dạng, kích thước ảnh và quyền trước khi công bố; stream có giới hạn vào tệp tạm, tránh buffer toàn bộ. Không gzip JPEG; không đặt tệp người dùng trong static root, không nối đường dẫn do client cung cấp.
+
+Asset build có tên chứa hash: cache dài với `immutable`; HTML entry phải được kiểm tra lại để nhận phiên bản mới. Ảnh và metadata riêng: `Cache-Control: no-store`, không dùng CDN/shared cache. Không coi `no-store` là khả năng thu hồi ảnh đã tải. Đặt giới hạn riêng cho upload, in, tải và SSE để tải ảnh không chiếm hết slot chụp. Khi chưa có áp lực đáng kể, tránh thêm cache RAM hay tiền tạo ZIP; ZIP streaming chỉ cân nhắc khi khách thực sự cần tải cả bộ và đo được chi phí CPU/đĩa.
+
+**Đo/bác bỏ:** đo p50/p95 thời gian lấy byte đầu và tải xong, RAM, bytes đang chạy, I/O, lỗi 429/503, hủy khi ngắt; chạy kịch bản tải nhiều máy đồng thời với lưu ảnh và in trên máy thật. Nếu giới hạn khiến lượt chụp bị chậm hoặc số tải bị từ chối cao, điều chỉnh theo kết quả, không tăng vô hạn. Khách thấy ảnh hoặc lời báo bận rõ ràng, không thấy bộ ảnh khác.
+
+## SQLite, tệp và phục hồi khi crash
+
+**Vấn đề/nguyên nhân.** SQLite transaction không bao phủ filesystem. Một rename thành công rồi crash trước commit, hoặc commit trước khi ảnh được công bố, đều có thể tạo tệp mồ côi hoặc metadata trỏ tới ảnh thiếu. WAL cho đọc và ghi đồng thời nhưng vẫn chỉ một writer; reader kéo dài có thể cản checkpoint và làm WAL tăng. WAL không dành cho network filesystem.
+
+**Đề xuất:** SQLite metadata và job trên đĩa cục bộ, transaction ngắn, chỉ một luồng ghi logic hoặc hàng đợi ghi có giới hạn; không giữ khóa khi upload, in hay trả ảnh. WAL nếu kiểm tra thực tế phù hợp; `busy_timeout` hữu hạn theo từng connection, sau đó báo bận có thể thử lại thay vì treo; chỉ retry thao tác idempotent có giới hạn. Theo dõi `SQLITE_BUSY`, thời gian transaction và checkpoint, kích thước WAL, dung lượng trống. Dùng `synchronous=FULL` làm hướng ưu tiên cho metadata quan trọng; cân nhắc NORMAL chỉ sau khi chấp nhận khả năng mất commit gần nhất khi mất điện. Không xóa thủ công `-wal`/`-shm`; backup SQLite bằng API backup phù hợp, không copy riêng file DB đang hoạt động. Kiểm tra phiên bản SQLite nhúng trong driver: tài liệu SQLite cảnh báo WAL-reset bug, bản sửa 3.51.3 trở lên hoặc các backport 3.44.6/3.50.7; chưa biết bản RBS sẽ dùng.
+
+**Giao thức đề xuất cho ảnh mới:**
+1. Tạo ID ngẫu nhiên không tái sử dụng; ghi bản tạm riêng trên cùng volume, kiểm tra nội dung, giới hạn và hoàn tất ghi; flush/sync tệp theo khả năng Windows và kiểm tra lỗi.
+2. Ghi DB trạng thái `staging` với ID, vị trí đích, kích thước và checksum; commit transaction ngắn. Rename sang tên cuối không ghi đè ảnh khác. Rename có thể thất bại do quyền, antivirus, file đang mở hoặc khác volume; không hứa rename Go luôn atomic trên Windows. Sync metadata thư mục nếu nền tảng hỗ trợ; xác nhận mức bền thực tế theo OS/filesystem.
+3. Chỉ sau khi file cuối đã tồn tại và kiểm tra đúng, commit `ready`. Chỉ `ready` được phục vụ. Chỉ phản hồi thành công sau commit; dùng idempotency key cho retry khi client không nhận được phản hồi. Với sửa ảnh, tạo phiên bản file mới và chuyển con trỏ DB sau khi file sẵn sàng; không ghi đè file đang phục vụ.
+4. Khi khởi động, trước khi nhận khách, đối soát `staging`: file cuối hợp lệ thì hoàn tất `ready`; file tạm hợp lệ thì thử công bố lại; thiếu/hỏng thì đánh dấu lỗi và giữ thông tin để nhân viên xử lý. `ready` thiếu/hỏng: ngừng phục vụ, cảnh báo, không giả vờ thành công. File không có record: cách ly/quét sau thời gian an toàn, không xóa ngay khi tác vụ khác còn chạy. Quy trình lặp lại phải idempotent và có log không chứa token/ảnh.
+
+Tệp sync, rename và SQLite commit **không tạo transaction xuyên hai hệ thống**; thứ tự trên giảm trạng thái mơ hồ và cung cấp cách phục hồi, không bảo đảm chống mọi mất điện hay lỗi phần cứng. Thử crash sau mỗi bước, hết đĩa, lỗi rename, ngắt điện có kiểm soát trên máy thử; đo thời gian phục hồi, ảnh thiếu, file mồ côi và DB integrity. Bác bỏ thiết kế nếu `ready` phục vụ ảnh thiếu/sai, một request retry tạo hai phiên, hoặc phục hồi làm mất file hợp lệ. Khách được thông báo đang lưu/lỗi thay vì nhận QR hỏng.
+
+## Trạng thái, điều khiển và video
+
+| Lựa chọn | Dùng khi | Giá phải trả / không dùng khi |
+|---|---|---|
+| SSE + HTTP | Mặc định thông báo trạng thái một chiều cho nhân viên/khách; lệnh gửi HTTP riêng. Snapshot lúc kết nối và sau reconnect là nguồn sự thật. | Có kết nối dài, proxy/tunnel có thể buffer hoặc ngắt. `EventSource` tự reconnect nhưng không đảm bảo replay; `Last-Event-ID` chỉ hữu ích nếu server thực sự giữ lịch sử. Không tự đặt bearer header qua constructor chuẩn; dùng cookie phiên bảo vệ phù hợp hoặc fetch streaming có xác thực. |
+| WebSocket | Chỉ khi điều khiển hai chiều thực sự cần độ trễ hoặc tần suất mà HTTP không đáp ứng. | Phải xác thực handshake và quyền từng lệnh, giới hạn message/backpressure, xử lý reconnect và trạng thái cũ; không chọn chỉ để cập nhật job. |
+| WebRTC | Chỉ cho xem camera từ xa khi thực sự cần video; không dùng để thay tải ảnh hoặc trạng thái in. | Signaling, ICE, quyền camera, NAT và độ trễ cần thử trên mạng thật; kết nối trực tiếp không được bảo đảm, relay có thể cần hạ tầng bổ sung nên không giả định có TURN. Không khả dụng thì vẫn thao tác tại quầy, không chặn chụp/in. |
+
+Với SSE, timeout/heartbeat và flush phải kiểm tra qua tunnel thực tế; giữ buffer sự kiện nhỏ, client chậm thì ngắt và lấy snapshot lại, không để một người xem chặn writer. Thử mất mạng, đổi mạng, restart server, kết nối chậm và nhiều viewer; đo số kết nối, số lần reconnect, độ trễ từ commit đến UI, độ lệch snapshot và RAM. Bác bỏ nếu UI thông báo sai trạng thái sau reconnect hoặc một viewer làm chậm chụp. Khách vẫn xem kết quả và nhân viên còn điều khiển tại máy.
+
+## In Windows và giới hạn hàng đợi
+
+Windows spooler quản lý job riêng với ứng dụng; script trả thành công hay spooler nhận việc không chứng minh giấy đã ra đúng. Tiếp tục chỉ một job gửi máy in mỗi lần, đặt giới hạn số job và byte; thử tối đa 32 job chờ, mỗi session một yêu cầu đang hoạt động. Chỉ nhận khi còn đủ đĩa và chỗ; khi đầy nói rõ chờ nhân viên, không nhận rồi làm mất yêu cầu. Lưu `requested`, `approved`, `sending`, `submitted`, `failed-before-submit`, `unconfirmed`, `confirmed-by-staff` tách biệt; ID job bất biến và thao tác duyệt idempotent. Commit `sending` trước gọi Windows, restart đang `sending` thành `unconfirmed`; không tự retry khi timeout, crash hay kết quả spooler mơ hồ. Nhân viên kiểm tra máy in/hàng đợi và quyết định in lại; chỉ báo đã nhận giấy sau xác nhận thực tế. Lỗi chắc chắn xảy ra trước gửi có thể cho phép retry thủ công. Tên khách và ảnh hàng đợi là dữ liệu riêng, không ghi vào log công khai.
+
+Thử mất giấy, mất điện, máy in offline, timeout script trước/sau gửi, mở lại ứng dụng và duyệt lặp. Đo thời gian chờ, gửi, ra giấy, số job chưa xác nhận, lỗi và in trùng. Bác bỏ nếu bất kỳ crash mơ hồ tự in lại hoặc báo giấy đã ra mà chưa xác nhận. Giới hạn 32 là điểm thử, không dự đoán throughput; khi thấp hơn nhu cầu, điều chỉnh vận hành hoặc số máy in chỉ sau đo thực tế, không tự thêm hạ tầng.
+
+## Dung lượng, xóa và QR khi mất mạng
+
+- Phân biệt TTL link, ảnh gốc, ảnh xuất, tệp tạm, metadata, hàng đợi/spooler và backup. Bản mới dùng chung mốc 7 ngày cho link nhận và thành phẩm, tính từ lần phát hành đầu; không suy ra mọi bản sao hết hạn cùng lúc. Chọn và công bố thời hạn các loại còn lại với người tổ chức.
+- Dọn theo đợt nhỏ ngoài đường chụp, có giới hạn số tệp/lần; không xóa file đang upload, tải hoặc job chưa giải quyết. Mark hết hạn trong DB trước, chặn truy cập mới, xóa file sau khi lease/tác vụ hiện tại kết thúc, ghi nhận lỗi để thử lại. Với Windows file đang mở có thể không xóa được: giữ trạng thái chờ xóa, báo nhân viên nếu kéo dài. Kiểm kê file mồ côi và print queue; spooler và backup cần quy trình riêng, không tuyên bố xóa an toàn chỉ vì xóa một file.
+- Đề xuất cảnh báo khi còn dưới 10% dung lượng **hoặc** dưới 5 GiB; dừng nhận upload mới trước khi hết đĩa, giữ chỗ cho DB, phục hồi và in. Ngưỡng phải hiệu chỉnh theo kích thước ảnh, số lượt và dung lượng đĩa thực; đo dung lượng trống, tốc độ tăng, lỗi cleanup và thời gian đến ngưỡng. Không xóa dữ liệu chưa hết hạn chỉ để đạt mục tiêu dung lượng.
+- QR là liên kết mang quyền xem: token ngẫu nhiên đủ mạnh, tách quyền xem với edit key/staff; không chứa tên hay ảnh, không log URL/token, hạn chế referrer và tài nguyên bên thứ ba; HTTPS cho đường công khai và kiểm tra hạn/quyền ở mọi endpoint. Cân nhắc thu hồi liên kết; người đã tải vẫn giữ bản sao. Không công bố secret trong ảnh QR hoặc tên file.
+- LAN local có thể tiếp tục chụp, lưu và in khi tunnel/Internet mất nếu thiết bị và trang đã sẵn sàng; QR public không thể hoạt động từ ngoài khi tunnel, mạng hoặc máy chủ tắt. QR LAN chỉ dùng được khi điện thoại thực sự tới được LAN và trình duyệt cho phép; không hứa tự chuyển mạng. Hiển thị trạng thái rõ, cho khách nhận sau bằng liên kết còn hạn khi dịch vụ trở lại hoặc nhân viên hỗ trợ cách nhận đã được phép. Kiểm tra mất mạng trước, trong và sau lưu; không hứa giao ảnh từ một máy đã tắt.
+
+## Bằng chứng, phiên bản và khoảng trống
+
+| Nhận định | Nguồn gốc / phạm vi | Kết luận và khoảng trống |
+|---|---|---|
+| WAL chỉ một writer, reader dài cản checkpoint, có thể `SQLITE_BUSY`, không dùng network filesystem; FULL/NORMAL khác độ bền | [SQLite WAL](https://sqlite.org/wal.html), tài liệu cập nhật 25/08/2026 | Nguồn chính, hỗ trợ; driver, bản SQLite nhúng, cấu hình, filesystem và workload RBS chưa chọn/đo. |
+| `ServeContent` dùng `io.ReadSeeker`, hỗ trợ Range/conditional | [Go `net/http` source](https://github.com/golang/go/blob/master/src/net/http/fs.go), Context7 `/golang/go`, nhánh master không pin release | Nguồn chính, hỗ trợ khả năng; chưa đo release Go, RAM, tunnel hoặc hiệu năng đĩa RBS. |
+| EventSource reconnect, `Last-Event-ID`, constructor chỉ URL và tùy chọn credentials | [WHATWG HTML SSE](https://html.spec.whatwg.org/multipage/server-sent-events.html), Living Standard 21/12/2026 | Nguồn chính, hỗ trợ; replay là trách nhiệm server, tunnel buffering và xác thực thực tế chưa kiểm tra. |
+| Spooler quản lý và lưu job riêng; API có thể truy vấn job | [Microsoft Print Spooler](https://learn.microsoft.com/en-us/windows/win32/printdocs/print-spooler), [Print Spooler API](https://learn.microsoft.com/en-us/windows/win32/printdocs/printing-and-print-spooler-functions) | Nguồn chính, hỗ trợ; trạng thái driver/máy in cụ thể và giấy thực tế chưa xác minh. |
+| Luồng cũ và các con số giới hạn | Mã repo dẫn ở đầu trang | Quan sát tĩnh, không phải benchmark hay bằng chứng hành vi sau crash. |
+
+Argus tìm được nguồn SQLite/Microsoft nhưng báo thiếu engine Brave, DuckDuckGo và Google CSE; trang SQLite và WHATWG đã mở trực tiếp. Context7 trả source Go nhánh master, không phải phiên bản đã khóa; truy cập trực tiếp trang `pkg.go.dev/net/http#ServeContent` chỉ trả synopsis trong bộ đọc, nên chưa xác nhận phiên bản Go triển khai. Mọi ngưỡng đề xuất phải kiểm chứng trên cấu hình sự kiện thật; không có phép đo runtime trong tài liệu này.

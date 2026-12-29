@@ -6,11 +6,11 @@ product
 
 ## Users
 
-Guests at an RBS public photobooth (school / robotics event). They stand in front of a camera, often on a phone or a laptop, and want a print they can take home in under a minute.
+Guests at an RBS school or robotics event use the booth camera to take group photos. They collect the finished photo on their phones. Staff review paid print requests separately from the capture station.
 
 ## Product Purpose
 
-On the web booth, start a photo series with the club’s inverted-S hand sign, the laptop shutter, or the paired club phone. Capture twice the slot count; guests choose 2, 4, or 6 favorites and get a downloadable JPEG via QR without editing or printing. The separate Python desktop app keeps its single-finger quadrilateral gesture.
+Capture 4, 5, 6, or 8 photos for 2, 3, 4, or 6 slots. Keep originals, let guests retake individual photos, and let them arrange the strip on the booth or their phone. The booth resets after the phone confirms receipt of all originals and a three-second thank-you. The saved final JPEG has a private download link valid for seven days; expiry does not delete originals. Staff manually confirm payment for selected versions once. Approval does not send a printer job.
 
 ## Brand Personality
 
@@ -22,7 +22,7 @@ Dark navy “tech booth” skins. Tiny tracked eyebrows as the only heading. Spa
 
 ## Design Principles
 
-- Hands first: the camera stage is the product; chrome never covers the pose.
+- Camera first: keep the full preview visible; controls never cover the pose.
 - Contrast over atmosphere: body text is black on white (or black on cream in pixel windows).
 - Teach in place: 3–5 bullets beat a slogan.
 - State is visible: shot count, countdown, and errors sit in the same window vocabulary.

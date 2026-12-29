@@ -1,0 +1,47 @@
+# Session 04 · Kiểm chứng hiệu năng, camera và motion
+
+**Trạng thái: nghiên cứu, chưa chạy trên thiết bị RBS.** Nối [Session 03 về hướng sáng tạo](../05-theme/01-creative-direction/session-03-theme-va-creative-direction.md) với [bàn giao hiệu năng](HANDOFF.md) và [ma trận benchmark](09-benchmark/README.md). Tài liệu này bổ sung cách phân biệt nguồn hình đứng, trình duyệt bỏ khung và ứng dụng bận; không thay ngân sách trong [performance contract](performance-contract.md), không chốt thiết bị, ngưỡng mới hoặc kiến trúc triển khai.
+
+**Khuyến nghị:** kiểm một đường chụp tĩnh đủ dùng trước, với đúng laptop, camera, cáp và đầu ra sẽ hứa. Chỉ thử thêm **một** tín hiệu motion nếu đường tĩnh ổn và còn câu hỏi cụ thể về khả năng hiểu trạng thái. Nếu ngay cả video trực tiếp đã đứng hoặc ảnh in thiếu chi tiết thì đổi điều kiện nguồn/đầu ra để kiểm trước; đừng đổi motion engine để xử lý lỗi chưa định vị.
+
+## 1. Ba câu hỏi khác nhau khi preview trông giật
+
+| Câu hỏi | Bằng chứng để ghi | Không được suy ra |
+|---|---|---|
+| **Cảnh trước camera còn đổi và màn có theo kịp không?** | Với cảnh thử không có người, đặt đồng hồ/bảng đổi số hoặc vật có vị trí thay đổi trước ống kính. Đối chiếu vật thật, preview và ảnh đã chốt. Nếu cần ước lượng độ trễ đầu-cuối, dùng một thiết bị ngoài nhìn thấy cả vật và màn trong cùng đoạn thử; ghi FPS thiết bị đo, độ phân giải thời gian và sai số quan sát. | Một cảnh tĩnh không giúp phân biệt hai ảnh giống nhau. Pixel lặp dù timestamp tiến là dấu hiệu đường hình có vấn đề, **không chỉ ra ngay** cảm biến, driver, nguồn ảo hay trình duyệt. Độ trễ cảnh–màn không phải độ trễ màn trập. |
+| **Phần tử video có khung bị bỏ không?** | Khi kiểm thấy chỉ số dùng được cho luồng camera thật, lấy chênh lệch đầu/cuối của `droppedVideoFrames` chia chênh lệch `totalVideoFrames` trong cùng cửa sổ, cùng nguồn. Báo hai số đếm và tỷ lệ; lấy tỷ lệ biến thể trừ tỷ lệ đối chứng theo **điểm phần trăm**, không gọi là phần trăm tăng tương đối. | Đây là bộ đếm của phần tử video. Camera đứng hoặc driver lặp pixel vẫn có thể cho tỷ lệ đẹp. Không báo 0% nếu thiếu chỉ số, mẫu số bằng 0 hoặc số đếm reset. Không ghép cửa sổ qua lần đổi nguồn, nạp lại, ẩn tab hay gián đoạn có chủ ý; ghi các sự kiện đó riêng như lỗi/phục hồi. |
+| **Ứng dụng quan sát khung hoặc phản hồi muộn không?** | Khi có `requestVideoFrameCallback`, ghi khoảng cách callback, thời gian `now` so với `expectedDisplayTime` và bước nhảy `presentedFrames`. Đối chiếu chỉ số video và mốc bấm/hiện phản hồi; nếu cần quy nguyên nhân, xem trace riêng với cùng kịch bản. | `presentedFrames` là khung đã gửi vào compositing, không phải số frame cảm biến hay số drop. Callback có thể bị trễ khi main thread bận; `mediaTime` là thời gian trên dòng media. `expectedDisplayTime` không đo lúc pixel sáng trên màn. Không dùng số callback thay FPS nguồn hoặc đồng hồ đếm chụp. |
+
+Nếu bộ đếm không dùng được trên luồng thực, ghi **không đo được**; vẫn dùng cảnh thử và mốc hành vi để khoanh vùng, nhưng không tuyên bố đã đạt cổng **≤2 điểm %** của contract bằng một chỉ số khác. Trước phép so, kiểm số đếm thực sự tiến trên luồng đang phát và thiết bị/nguồn đã ghi đúng. Chỉ kết luận nguyên nhân khi đối chứng đủ phân biệt; không quy mọi gap callback cho motion hoặc mọi ảnh lặp cho camera.
+
+## 2. Phiếu đường chụp: tách điều khách thấy và điều đã xảy ra
+
+Dùng đồng hồ đơn điệu trên **cùng máy** cho các mốc ứng dụng. Mốc dưới đây là quy ước cho bài đo sau, không yêu cầu cài telemetry sản phẩm trong session này. Chỉ giữ thời gian, số đếm và mã điều kiện thử không định danh; không đưa ảnh, landmark, QR hay ID thiết bị của khách vào log.
+
+| Mốc | Định nghĩa dùng khi báo cáo | Khi thiếu hoặc gián đoạn |
+|---|---|---|
+| **T0 · Chủ động bắt đầu** | Thao tác bắt đầu chụp đã được nhận ở phiên này. Đo đến tín hiệu nhìn thấy để biết bấm có phản hồi; tách thời gian xin quyền hoặc chuẩn bị của khách khỏi thời gian ứng dụng. | Một thẻ tải/spinner xác nhận đã nhận thao tác, không chứng minh camera sẵn sàng. |
+| **T1 · Hạn đếm** | Hạn chụp của lần đếm này; báo độ lệch của T2 so với T1. Chỉ bắt đầu đếm sau khi nguồn đúng đã sẵn sàng và khách chủ động chụp. | Tab ẩn, sleep, mất nguồn hoặc khách hủy trước T2 thì ghi đã hủy/không chụp, không dùng T2 giả hay chụp bù lúc quay lại. |
+| **T2 · Ứng dụng nhận khung** | Thời điểm ứng dụng nhận khung hợp lệ của nguồn và lần chụp hiện tại để làm ảnh, trước encode và hiệu ứng báo chụp. Kiểm khung thực bằng bảng đổi số/cảnh chuyển động trong buổi thử. | Bộ đếm tiến hoặc khung được trình bày gần hạn chưa xác nhận cảnh đã cập nhật; ảnh của nguồn cũ, cảnh đứng hoặc ảnh nhận trước hạn ngoài chủ ý cần được điều tra, không giấu trong p95. Khi không có khung hợp lệ theo quy trình, báo chưa chụp; giữ các ô đã xong. |
+| **T3 · Ảnh sẵn sàng tại chỗ** | Tệp và dữ liệu bắt buộc đã công bố nhất quán theo contract; đo từ T2 và báo lỗi xuất/lưu riêng. | Không phát tín hiệu “đã lưu” cho lần chưa hoàn tất. QR trên mạng khách và giấy đã in là các mốc sau, không gộp vào T3. |
+
+**Kiểm chất lượng độc lập tốc độ:** một bảng có chữ trái/phải và dấu bất đối xứng, cùng dấu ở mép khung, dùng để đối chiếu crop, lật và vị trí chính xác của vùng ảnh. So tĩnh/động với cùng đầu vào kiểm soát được, cùng khung/profile; không đòi hai ảnh camera chụp ở hai thời điểm giống từng pixel. Chỉ dùng dữ liệu thử phát lại hoặc ảnh nguồn cố định khi cần kiểm đầu ra không đổi; nguồn này không thay được kiểm camera thật. In proof chỉ khi có đúng cấu hình giấy/máy, xem [cổng đầu ra của Session 03](../05-theme/01-creative-direction/session-03-theme-va-creative-direction.md). Nếu video đủ ổn nhưng giấy không đủ chi tiết, kiểm crop, ánh sáng và nguồn trước; chọn profile khác phải thông báo rõ. Chỉ đề xuất đánh giá đường ảnh tĩnh/tether riêng nếu yêu cầu ảnh vẫn không đạt và xác định đúng model, hỗ trợ và quyền sử dụng theo [nghiên cứu camera](03-camera/README.md).
+
+## 3. Thứ tự chạy sau khi có cấu hình thật
+
+| Lượt | Giữ nguyên, đổi đúng một yếu tố | Quyết định khi quan sát được |
+|---|---|---|
+| **P0 · Video trực tiếp** | Cùng chế độ nguồn/crop, cáp, ánh sáng và laptop; không motion, AI, staff, tải hoặc in. Đọc cadence và quãng đứng trên cảnh thử, ghi lúc nguội và sau khi nóng ở điều kiện an toàn. | Nếu hình đứng hoặc lặp ngay tại mốc, sửa điều kiện nguồn hoặc xác nhận thiết bị dự phòng trước. Nếu chỉ số phần tử tốt mà cảnh đứng, đừng lấy drop rate làm bằng chứng mượt. |
+| **P1 · Đường chụp tĩnh** | Giữ P0, dùng đủ đếm, chụp, thay ô, xuất/lưu và trả về chờ. Ghi T0–T3. Diễn riêng rút nguồn, đổi nguồn, ẩn tab/sleep và hủy rồi cấp quyền muộn, theo [ca nghiệm thu](../06-van-hanh/10-event-playbook/nghiem-thu.md). | Chỉ nâng mức nếu không chụp bù, không mở lại ngoài ý muốn, không mất ô cũ và không báo lưu/QR giả. Nếu chỉ chậm sau T2, tách xuất/lưu trước khi đổi preview. |
+| **P2 · Một tín hiệu motion** | So với cùng P1, thêm đúng một tín hiệu xác nhận ngắn ngoài mặt và không che trạng thái; không thêm nền động hay đổi theme, codec hoặc nhịp. Kiểm tắt/reduced motion, rời màn và mở lượt mới; tín hiệu chụp còn đầy đủ trong bản tĩnh. | Giữ chỉ khi người thử hiểu tốt hơn hoặc cần ít trợ giúp hơn, số đo đạt cổng kỹ thuật đã đặt trước và ảnh cuối không đổi vì giảm motion. Nếu callback muộn hơn nhưng video vẫn tốt, kiểm main thread trước; không hứa lỗi do GPU. |
+| **P3 · Việc chạy cạnh** | Từ cấu hình đủ an toàn, thêm export cạnh phiên mới, tải QR, staff hoặc in **từng thứ** trước; rồi mới đo tải phối hợp theo ma trận. Ghi riêng thời điểm mở/tắt và công suất quầy thực. | Giữ phần thiết yếu tĩnh. Nếu chức năng tùy chọn tái hiện vấn đề, giảm/tắt chức năng đó rồi xác minh đường chính. Nếu giao ảnh hoặc in đe dọa tính đúng/riêng tư, dừng nhánh liên quan theo quy trình vận hành; không chỉ giảm hiệu ứng để che lỗi. |
+
+Dùng cùng cửa sổ quan sát ở mỗi cặp A/B trong P2; khớp độ phân giải/FPS thực nhận, cảnh, trạng thái nóng, cache và tải nền. Xen thứ tự khi lặp, ghi số lượt thành công, số lỗi/hủy/không đo được và điều kiện loại khỏi phép đo độ trễ. Làm một lượt ít công cụ để lấy chỉ số, rồi bật trace ở lần khác để quy nguyên nhân. Nếu thiếu mẫu tail, thiếu baseline hoặc chưa đo cổng, ghi **chưa phân biệt được / chưa đạt điều kiện quyết định**, không đổi thành “không thấy ảnh hưởng”. Đây là lộ trình lọc ở bàn thử, không thay bài 100 lần đổi theme hay ca chạy dài trước mở booth.
+
+## 4. Nguồn và bàn giao
+
+- [Media Playback Quality, tài liệu W3C](https://w3c.github.io/media-playback-quality/): định nghĩa bộ đếm phần tử và reset khi chạy thuật toán nạp media, không bảo đảm bộ đếm phản ánh frame mất trước khi đến trình duyệt.
+- [MDN: requestVideoFrameCallback](https://developer.mozilla.org/en-US/docs/Web/API/HTMLVideoElement/requestVideoFrameCallback): giải thích callback trên main thread, metadata, giới hạn đồng bộ và metadata bổ sung có thể có với WebRTC. Không coi `captureTime` luôn tồn tại ở preview local hoặc thay đồng hồ vật lý của máy ảnh.
+- Context7 đối chiếu hai nhóm API qua `/mdn/content`; truy vấn Argus không trả nguồn dùng được nên mở trực tiếp W3C và MDN. Tài liệu nói chỉ số **có nghĩa gì**, không xác nhận trình duyệt và camera sẽ dùng ở sự kiện đo được các chỉ số đó.
+
+**Bước tiếp không cần viết mã:** chốt và ghi cấu hình máy yếu nhất, camera/chế độ nguồn, Chrome/Edge hoặc trình duyệt thật, điện/cáp, ánh sáng và đầu ra giấy đã hứa. Chuẩn bị bảng chữ/bảng đổi số và phiếu T0–T3. Khi có hạ tầng thử được duyệt, chạy P0/P1 trước; P2 không phải điều kiện để mở một booth tĩnh an toàn. Chưa có dữ liệu đủ để đổi stack, chọn đường ảnh gốc hay nâng mức motion.

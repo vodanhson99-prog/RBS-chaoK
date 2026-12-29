@@ -1,0 +1,16 @@
+[data-theme='seoul'] { --surface:#fff1e8; --fg:#352529; --edge:#bc827c; --action:#863f52; --on-action:#fff; --radius:12px; --brand-font:system-ui,sans-serif; }
+[data-theme='magazine'] { --surface:#f5efe6; --fg:#241b22; --edge:#a77a63; --action:#8e2d47; --on-action:#fff; --radius:2px; --brand-font:Georgia,serif; }
+[data-theme='arcade'] { --surface:#10192a; --fg:#f6eee1; --edge:#67d5c4; --action:#67d5c4; --on-action:#10192a; --radius:0px; --brand-font:monospace; }
+
+@font-face { font-family:VT323; src:url('../assets/pixel/fonts/vt323/VT323-Regular.ttf') format('truetype'); font-display:swap; }
+[data-theme='tet'],[data-theme='lab'] { --radius:0px; --brand-font:VT323,monospace; }
+[data-theme='tet'] { color-scheme:light; --pixel-bg:#74151d; --pixel-dot:#eec475; --pixel-stage:#29151c; --surface:#fff7e6; --fg:#341c17; --edge:#6d2124; --action:#a3222b; --on-action:#fff7e6; --panel:var(--surface); --border:var(--edge); --muted:#634237; --accent:var(--action); --input:#f9edcc; --link:#842028; --pixel-focus:#9b2434; }
+[data-theme='lab'] { color-scheme:dark; --pixel-bg:#204555; --pixel-dot:#53bfd1; --pixel-stage:#091e2e; --surface:#153545; --fg:#e6f7fb; --edge:#66adbd; --action:#a6e0ec; --on-action:#0b2b3b; --panel:var(--surface); --border:var(--edge); --muted:#badce4; --accent:var(--action); --input:#102c3b; --link:#b5eff9; --pixel-focus:#aeedff; }
+.pixel-skin .pixel-window { border:2px solid var(--edge); box-shadow:4px 4px 0 var(--edge); color:var(--fg); background:var(--surface); }
+.pixel-skin :is(h1,h2,h3) { font-family:var(--brand-font); font-weight:400; }
+.pixel-skin :is(button,.button,select) { border-radius:0; }
+.pixel-skin :is(button,.button) { font-family:var(--brand-font); font-size:1.23rem; line-height:1; }
+.pixel-skin :is(button,.button):not(:disabled):hover { border-color:var(--fg); }
+.pixel-skin :is(button,.button).primary,.pixel-skin button[aria-pressed=true] { background:var(--action); color:var(--on-action); border-color:var(--edge); font-weight:400; }
+.pixel-skin :is(button,.button,input,select,summary,a):focus-visible { outline:3px solid var(--pixel-focus); outline-offset:3px; }
+.pixel-skin .panel { border-width:2px; border-radius:0; }

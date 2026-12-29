@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="880" viewBox="0 0 640 880" role="img" aria-labelledby="title description">
+<title id="title">Magazine Cover — mẫu tĩnh RBS Photobooth</title>
+<desc id="description">Chụp 1 lần · Nhận 1 bìa ảnh. Nhân vật là minh họa gốc, không phải ảnh khách. Không phải bản in đã duyệt.</desc>
+<defs><symbol id="a" viewBox="0 0 240 126">
+  <path fill="#cdd9cf" d="M0 0h240v126H0z"/><path fill="#e5e8d5" d="M0 0h104v126H0z"/><circle cx="203" cy="31" r="27" fill="#f4dc9f"/>
+  <g fill="none" stroke="#abbcb3" stroke-width=".7"><path d="M6 13h228M6 18h228M6 105h228M6 110h228M6 115h228"/></g>
+  <path d="M27 126q3-27 29-32l15-4h33l12 4q17 2 27 32" fill="#9b493b"/><path d="M109 126q8-32 32-35l16-6 28 2 14 6q22 4 28 33" fill="#293a65"/>
+  <path d="M41 126l8-22m69 22-5-23m25 23 3-25m56 25-1-23" stroke="#f0ddba" opacity=".46" fill="none" stroke-width="1.5"/>
+  <path d="M59 75q-14-1-12-22 1-34 34-37 26-3 36 18 7 16 0 37l3 23q-14 10-26 1l-21-1q-10 8-26 0z" fill="#251d24"/>
+  <path d="M74 76h25v19q-10 13-25 1z" fill="#bd795b"/>
+  <path d="M61 49q12-1 24-16 9 10 26 13v18q-4 23-24 23-21-1-25-21z" fill="#d69170"/>
+  <path d="M69 55q5-4 9-1m17 0q5-4 9 0m-21 14q4 3 7-1m-14 7q11 8 20-1" fill="none" stroke="#442425" stroke-width="1.7" stroke-linecap="round"/>
+  <path d="M65 66l7 1m30-1 6-2" stroke="#a34844" stroke-width="2" stroke-linecap="round"/>
+  <path d="M147 39q-7-21 16-22 18-10 27 4 16-2 16 15l-4 21h-51z" fill="#342a27"/>
+  <path d="M161 69h22l4 23q-9 12-27 1z" fill="#9d533f"/>
+  <path d="M151 41q13 2 23-9 8 9 24 7l-1 24q-5 20-22 21-20-2-24-23z" fill="#b86e51"/>
+  <circle cx="150" cy="57" r="4" fill="#b86e51"/><circle cx="198" cy="56" r="4" fill="#b86e51"/>
+  <path d="M153 53h17v9h-15zm24 0h16l-1 9h-15zm-7 3h7m-8 16q7 6 14-1" stroke="#382828" stroke-width="1.5" fill="none" stroke-linecap="round"/>
+  <path d="M81 108l6 6 7-6m65-9 12 12 15-13" fill="none" stroke="#f1dfc0" stroke-width="1.5"/>
+  <path d="M16 88h13m-6-6v12m192-39h10m-5-5v10" stroke="#f7f2df" fill="none" stroke-width="1.4"/>
+</symbol>
+<symbol id="b" viewBox="0 0 240 126">
+  <use href="#a" transform="translate(240 0) scale(-1 1)" width="240" height="126"/>
+  <path d="M17 126l16-29 3-23q1-4 4-3l2 15 5-18q3-4 5 0l-1 21 8-4q4 0 4 3l-12 15-5 23z" fill="#b86e51" stroke="#9d533f" stroke-width=".9"/>
+</symbol>
+<symbol id="c" viewBox="0 0 240 126">
+  <use href="#a" width="240" height="126"/>
+  <g transform="translate(112 87) rotate(-9)"><path d="M0 0h36v23H0z" fill="#f0cc73"/><path d="M9 1v21m9-21v21m9-21v21" stroke="#ddb659" opacity=".55"/><path d="M8 9h4m12 0h4m-15 5 5 3 5-3" stroke="#3b3330" stroke-width="1.5" fill="none"/></g>
+</symbol>
+<symbol id="d" viewBox="0 0 240 126">
+  <use href="#a" transform="translate(240 0) scale(-1 1)" width="240" height="126"/>
+  <path d="M108 126l11-19-5-12q-1-5 3-5l8 7 10-7q4-2 5 2 0 5-9 16l1 18z" fill="#d69170" stroke="#bd795b" stroke-width="1"/>
+</symbol></defs>
+<path fill="#eeece6" d="M0 0h640v880H0z"/>
+<g fill="#252626" font-family="Helvetica,Arial,sans-serif">
+<text x="48" y="47" font-size="13" font-weight="700" letter-spacing="1.7" >RBS PHOTOBOOTH</text><text x="592" y="47" font-size="13" font-weight="700" letter-spacing="1.7" text-anchor="end">02 / 03</text>
+<path d="M48 64h544m-544 724h544" fill="none" stroke="#a7a59f"/>
+<text x="48" y="116" font-size="43" font-weight="400" font-family="Georgia,serif">Magazine Cover</text>
+<rect x="118.5" y="148.5" width="403" height="615" fill="#f5efe6" stroke="#c9babb"/>
+<g fill="#241b22">
+<text x="142" y="183" font-size="13" font-weight="700" letter-spacing="1.7" >RBS PHOTOBOOTH</text><text x="498" y="183" font-size="13" font-weight="700" letter-spacing="1.7" text-anchor="end">SỐ ĐẶC BIỆT</text>
+<path d="M142 202h356m-356 461h356" stroke="#8e2d47"/>
+<text x="142" y="255" font-family="Georgia,serif" font-size="50" fill="#8e2d47">Brand New</text><text x="142" y="318" font-family="Georgia,serif" font-size="77" letter-spacing="-3" fill="#8e2d47">Day.</text>
+<path d="M449 286h48m-24-24v48" stroke="#d3a76d" fill="none" stroke-width="2"/>
+<svg x="142" y="372" width="356" height="246" viewBox="28.8 0 182.4 126" preserveAspectRatio="xMidYMid slice" overflow="hidden"><use href="#a" width="240" height="126"/></svg>
+<text x="142" y="710" font-family="Georgia,serif" font-size="27" font-style="italic">Hôm nay, lên bìa.</text><text x="498" y="709" font-size="13" font-weight="700" letter-spacing="1.7" text-anchor="end">RBS</text>
+<path d="M142 727h42" stroke="#d3a76d" stroke-width="3"/>
+</g>
+<text x="48" y="821" font-size="19" font-weight="700">Chụp 1 lần · Nhận 1 bìa ảnh</text>
+<text x="48" y="849" font-size="15">Mẫu minh họa · Nhận ảnh qua QR</text>
+</g>
+</svg>

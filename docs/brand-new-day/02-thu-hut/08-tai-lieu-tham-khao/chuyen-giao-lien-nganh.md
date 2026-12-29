@@ -1,0 +1,25 @@
+# Chuyển giao liên ngành: học nguyên lý, không mượn hệ số
+
+Ba đối chiếu dưới đây bổ sung các bối cảnh ngoài màn hình công cộng, bảo tàng và arcade đã có ở [danh mục cơ chế](../README.md). Không phải tổng quan hệ thống; nguồn được chọn vì giúp phân biệt các kết quả dễ bị đánh đồng ở RBS.
+
+## Bán lẻ · Thấy không đồng nghĩa cân nhắc
+
+**[N]** [Chandon, Hutchinson, Bradlow & Young (2009), bản working paper INSEAD, phần tóm tắt và giới thiệu](https://flora.insead.edu/fichiersti_wp/inseadwp2009/2009-24.pdf), thí nghiệm theo dõi mắt trên hình kệ siêu thị kích thước thật với hai nhóm sản phẩm. Vị trí kệ giữa và trên nhận nhiều chú ý hơn kệ thấp; kết quả ở vị trí giữa không chuyển thành cải thiện đánh giá như vị trí trên. Người tham gia nhìn hình kệ trong thí nghiệm, không phải học sinh di chuyển trong sự kiện; đánh giá thương hiệu không phải mua, càng không phải hoàn tất chụp. Không suy ra chiều cao đặt biển tối ưu. Đối chiếu với [Dalton và Müller](../01-tam-ly-chu-y/chu-y-va-to-mo.md): đo ánh nhìn, hồi tưởng và hành vi ra quyết định trả lời những câu khác nhau.
+
+**[G/T]** C01/C07 có thể cứu bước hiểu đầu ra nếu người đi ngang hiện chỉ thấy khung trống. Thử độ đọc và nhận ra mục đích với tình nguyện viên ở chiều cao ngồi/đứng và hướng tiếp cận thật; trong ca chỉ so bắt đầu, hoàn tất và hàng theo [T1/T2](../07-thu-nghiem/thu-tai-gian.md). Không theo dõi mắt ở gian hoặc viết “tăng chú ý” khi chỉ có số bắt đầu.
+
+## Event activation · Một trải nghiệm có thể gắn với thương hiệu, nhưng phải đo đúng kết quả
+
+**[N]** [Zarantonello & Schmitt (2013), bản tác giả Columbia Business School, phần phương pháp và kết quả](https://business.columbia.edu/sites/default/files-efs/pubfiles/5932/event_marketing_brand_equity.pdf): khảo sát trước/sau tại bảy sự kiện thương mại, gồm tài trợ, hội chợ, hoạt động đường phố và pop-up. Tác giả phân tích 354 cặp phiếu khớp trong số 808 phiếu hợp lệ lúc đầu, đo lại sau một đến hai tuần. Điểm *overall brand equity* tự báo tăng ở mẫu khớp; mô hình của họ tìm thấy đường liên hệ qua trải nghiệm thương hiệu. Thiết kế một nhóm trước/sau không có nhóm đối chứng, mất phản hồi và khác biệt sự kiện hạn chế suy luận nhân quả. *Brand equity* trong bài không phải bài kiểm tra nhớ tên RBS hay tỷ lệ giới thiệu. Tác giả dùng email để nối phiếu; RBS không sao chép cách thu đó.
+
+**[G/T]** Ưu tiên một tương tác có ý nghĩa với Robotics (chẳng hạn tạo dáng cùng đạo cụ robot nếu khách chọn) hơn logo thật lớn. Nếu trường cho phép, so từng thay đổi riêng và hỏi tự nguyện tên CLB không gợi ý trước, sau đó mới thử nhận diện có gợi ý; không nối với ảnh, không đổi quyền tải. Dữ liệu tại chỗ không chứng minh nhớ sau sự kiện. Xem [chia sẻ và ghi nhớ](../05-quay-lai-va-chia-se/chia-se-va-ghi-nho.md).
+
+## Công viên giải trí · Chờ dễ chịu và chờ ngắn là hai đại lượng
+
+**[N, giới hạn: abstract]** [Ledbetter (2016), luận án University of Central Florida, tóm tắt gốc](https://stars.library.ucf.edu/etd/4935/): người thử chơi trò toán khi đợi tàu lượn ảo. Tóm tắt báo cáo tải nhận thức không có tác động trực tiếp có ý nghĩa lên thời gian chờ cảm nhận, còn đắm chìm liên hệ với thời gian cảm nhận. PDF bị chặn khi đọc; không suy diễn cỡ mẫu hoặc độ lớn hiệu ứng. Đó là chờ mô phỏng và cảm nhận, không phải giảm phút chờ thực, số người bỏ hàng hoặc tải máy ở trường. [Một bài ACM về AR trong hàng công viên](https://doi.org/10.1145/3361524) được tìm thấy nhưng không truy cập được bài gốc trong lượt tra cứu; không dùng số liệu tìm kiếm của bài làm bằng chứng.
+
+**[N, giới hạn: abstract]** [Lu, Musalem, Olivares & Schilkrut (2013), Management Science, tóm tắt gốc tại Universidad de Chile](https://repositorio.uchile.cl/handle/2250/126320), nghiên cứu cửa hàng dùng dữ liệu độ dài hàng và dữ liệu điểm bán. Tác giả báo cáo quan hệ phi tuyến với quyết định mua, và khách có vẻ phản ứng với chiều dài hàng nhiều hơn tốc độ di chuyển. PDF bị chặn, không dùng hệ số hay ngưỡng; cách ghi bằng video trong bài không áp dụng tại RBS. Đọc cùng Louvre trong [bố trí gian](../06-khong-gian-thuc-te/bo-tri-va-van-hanh.md): đông có thể báo hoạt động đáng xem trong bối cảnh này và báo khó được phục vụ trong bối cảnh khác, không phải một đường cong phổ quát. Không giấu hàng, không rút kết luận nhân quả tại RBS từ so sánh này.
+
+**[G/T]** Một mẫu ảnh hoặc thẻ tư thế tự chọn trong vùng chờ có thể hữu ích mà không chiếm camera. Xem riêng chờ thực, bỏ hàng và thời gian chiếm camera; nếu kiểm tra chờ cảm nhận, hỏi sau lượt và báo mẫu tự nguyện. Nếu C17 làm giữ màn hoặc tăng chờ, tắt thay vì cố làm cho khách thấy thời gian trôi nhanh. Không buộc khách dùng điện thoại, chơi trò hay đứng lâu để giữ lượt.
+
+**Truy xuất:** Argus tìm được nguồn UCF và định vị bản Columbia, nhưng tải PDF Columbia bị giới hạn kích thước ở Argus; đã mở trực tiếp phần phương pháp/kết quả. Argus không truy xuất được nguồn retail hữu dụng; tìm kiếm dự phòng định vị bản INSEAD, sau đó đọc trực tiếp. Nhãn tài liệu gốc không đồng nghĩa kết quả chuyển được sang RBS.

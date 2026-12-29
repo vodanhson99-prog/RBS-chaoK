@@ -1,0 +1,54 @@
+# Ngại camera và quyền kiểm soát
+
+## Phạm vi và cách đọc
+
+Tài liệu nghiên cứu cho gian CLB robotics RBS trong trường: camera của CLB, laptop tài nguyên hạn chế, QR riêng trên điện thoại nếu người chơi chủ động chọn và có thể in qua Windows. Đây không phải đặc tả sản phẩm hay cam kết đã có tính năng. **[N]** kết quả nghiên cứu; **[S]** thực hành đề xuất không phải bằng chứng hiệu quả; **[G]** giả thuyết tại RBS; **[T]** cách thử tại chỗ. Không suy luận tâm lý từ dáng vẻ, giới tính, việc đứng yên hay từ chối chụp.
+
+## Vì sao một người có thể không muốn xuất hiện?
+
+- **[N] Bị đánh giá và mất kiểm soát là hai yếu tố khác nhau.** Tổng phân tích 208 nghiên cứu stress cấp trong phòng thí nghiệm cho thấy các tác vụ thành tích có thể bị người khác đánh giá tiêu cực hoặc không kiểm soát được kết quả liên quan đến phản ứng cortisol; tác vụ có cả hai yếu tố liên quan thay đổi lớn nhất và hồi phục lâu nhất. Đây là tổng hợp tác vụ phòng thí nghiệm, không đo khách ở gian trường; không thể suy ra camera RBS gây stress sinh lý hay việc thêm nút hủy sẽ giảm cortisol. ([Dickerson & Kemeny, 2004, tóm tắt PubMed](https://pubmed.ncbi.nlm.nih.gov/15122924/)).
+- **[N] Spotlight effect là sai lệch có thể xảy ra, không phải lời phủ nhận nguy cơ.** Trong các nghiên cứu, người mặc áo có hình dễ gây chú ý ước lượng số người nhớ hình cao hơn thực tế; trong thảo luận nhóm họ cũng đánh giá lời nói của mình nổi bật hơn đánh giá của người khác. ([Gilovich, Medvec & Savitsky, 2000, tóm tắt PubMed](https://pubmed.ncbi.nlm.nih.gov/10707330/)). Phòng thử với nhiệm vụ cụ thể không chứng minh học sinh tại trường tưởng tượng ra sự chú ý: bạn bè có thể thực sự nhìn, bình luận, chụp lại. Không nói «không ai nhìn bạn đâu».
+- **[N] Ảnh là việc tự trình bày, không chỉ là bấm máy.** Nghiên cứu tại trường ở Mỹ khảo sát 639 học sinh trung học lớn tuổi, kèm mã hóa trang Instagram của 245 bạn đồng ý; mức đầu tư vào ngoại hình selfie và lo phản hồi từ bạn bè là hai khía cạnh khác nhau. Tần suất đăng selfie được quan sát không liên hệ với các kết quả tâm lý được xét; các liên hệ khác không chứng minh nguyên nhân. Mẫu tại một vùng Mỹ, và đăng mạng khác xem ảnh tại booth. Không suy ra ai thường chụp selfie thì thoải mái trước camera CLB. ([Nesi và cộng sự, 2021, toàn văn bản thảo tác giả](https://pmc.ncbi.nlm.nih.gov/articles/PMC8735707/)).
+- **[N] Quan tâm riêng tư không đồng nghĩa từ chối mọi hình ảnh.** Khảo sát tự chọn trực tuyến tại Na Uy với 3.763 người dùng mạng xã hội từ 13–50 tuổi tìm thấy một số liên hệ giữa lo ngại dữ liệu bị sử dụng sai và hành vi selfie, khác nhau theo phân nhóm; đây là dữ liệu cắt ngang, tự chọn và dựa trên tự báo cáo. Không áp các trung bình nhóm vào cá nhân, không suy ra quan hệ nhân quả hay rằng học sinh Việt Nam lo ít hơn người lớn. ([Dhir và cộng sự, 2017, toàn văn](https://pmc.ncbi.nlm.nih.gov/articles/PMC5440591/)).
+- **[N] Tự hiệu quả là cảm nhận có thể thực hiện một việc cụ thể, không phải nhãn «tự tin».** Thí nghiệm điều trị người trưởng thành mắc ám sợ ghi nhận trải nghiệm tự thực hiện thành công tạo kỳ vọng tự hiệu quả cao hơn phương án chỉ quan sát; bối cảnh trị liệu hoàn toàn khác gian CLB. Không xem việc mời chụp là can thiệp điều trị hay phải «vượt sợ». ([Bandura, Adams & Beyer, 1977, tóm tắt PubMed](https://pubmed.ncbi.nlm.nih.gov/15093/)).
+
+**[G]** Rào cản tại RBS có thể là không biết ảnh ai thấy, sợ bị nhận xét, sợ ảnh lưu/chia sẻ, không hiểu thao tác, bị bạn thúc, hoặc đơn giản không hứng thú. Một người có thể thích chơi nhóm nhưng không muốn camera; người khác lại thích chụp một mình. Hướng nội không đồng nghĩa nhút nhát, lo xã hội, thiếu kỹ năng hay không muốn tương tác; không phân loại khách hoặc phân đường đi theo tính cách. Hỏi lựa chọn cụ thể thay vì hỏi «bạn có hướng nội không?».
+
+## Từ giả thuyết sang bảo vệ thực tế
+
+**[S]** Thiết lập điều kiện trước khi mời:
+
+1. Camera **tắt khi chờ**, không quay, đếm hay theo dõi người đi ngang. Chỉ bật sau khi người dự định vào hình được giải thích và đồng ý rõ ràng; đáp ứng quy định của trường về người chưa thành niên, bao gồm chấp thuận của phụ huynh/người giám hộ khi trường yêu cầu. Im lặng, đứng gần hoặc bạn khác đồng ý không phải đồng ý cá nhân.
+2. Nói ngắn gọn, đúng năng lực thực tế: camera nhìn vùng nào, ảnh hiển thị ở đâu và ai nhìn thấy, ảnh có lưu/chuyển/in không, ai quản lý, cách dừng/xóa và thời hạn lưu **chỉ khi đã được xác minh**. Không hứa «riêng tư tuyệt đối», «không lưu» hoặc «đã xóa hết» nếu chưa kiểm chứng cả bản tạm, máy in và thiết bị nhận. Nếu chưa biết, dừng phần ảnh để kiểm tra, không xin đồng ý mơ hồ.
+3. Tách quyết định: tham gia hoạt động, bật camera/chụp, xem ảnh, lưu/QR, in, đăng hay chia sẻ là các lựa chọn riêng. Mặc định không đăng công khai; QR riêng chỉ sau khi chủ động chọn và phải giải thích ai có thể truy cập, thời hạn và rủi ro chuyển tiếp. In Windows là tùy chọn, không điều kiện để tham gia; kiểm tra thao tác và hàng đợi in trước khi hứa xóa.
+4. Bố trí vị trí và hướng màn hình để giảm nhìn trộm; giới hạn người đứng sau bằng thỏa thuận lịch sự, không giả vờ có không gian riêng nếu không có. Không chiếu ảnh của khách lên màn hình chung. Không bình phẩm ngoại hình, không xếp hạng, không phát tiếng cổ vũ ép buộc. Từ chối không cần lý do; rút đồng ý, dừng và rời đi không bị làm khó.
+5. Với ảnh nhóm, từng người xuất hiện cần đồng ý trước mỗi lần chụp; trước khi in/chia sẻ cần đồng ý riêng cho mục đích đó từ **mọi người trong ảnh**, theo quy định nhà trường. Nếu một người từ chối, không chụp hoặc đổi bố cục để họ không còn trong khung; không yêu cầu họ giải thích trước nhóm. Không thể thu hồi bản mà người khác đã sao chép: giải thích giới hạn này trước khi chia sẻ.
+
+**[G]** Được xem hướng dẫn và thử thao tác không camera có thể giúp một số bạn thấy mình hiểu và làm được; không mặc định sẽ chuyển thành đồng ý chụp. Một thao tác thử không được biến thành bậc thang bắt buộc để ép tiếp tục.
+
+## Ba đường tham gia ngang giá
+
+| Lựa chọn do khách tự chọn | Trải nghiệm không cần suy đoán cá tính | Ranh giới |
+|---|---|---|
+| Một mình | Xem hướng dẫn, tự thử một thao tác không dùng camera; nếu muốn, tự quyết định bật và xem ảnh ở vị trí hạn chế người nhìn. | Có thể dừng sau bước không camera; không bắt buộc giải thích hoặc chuyển sang chụp. |
+| Cùng bạn | Cùng xem hoặc điều khiển hoạt động không camera; nếu muốn ảnh nhóm, hỏi riêng từng người về từng mục đích. | Một bạn không đồng ý thì không đưa bạn đó vào hình; không để người còn lại quyết định thay. |
+| Quan sát | Xem demo không có hình khách, hỏi về robot hoặc rời đi. | Không biến người quan sát thành đối tượng quay, không mời liên tục hay ghi danh tính. |
+
+**[S] Lời mời mẫu:** «Bạn có thể xem demo hoặc thử không cần camera. Nếu muốn chụp, mình sẽ nói rõ ai thấy ảnh và hỏi từng bạn trước; không chụp cũng hoàn toàn được.» Khi người chơi muốn hỗ trợ: «Bạn muốn tự thử hay mình chỉ cách? Bạn có thể dừng bất cứ lúc nào.» Không dùng «chỉ một tấm thôi», «ai cũng chụp», «đừng ngại» hoặc yêu cầu cả nhóm thuyết phục người từ chối.
+
+## [T] Thu phản hồi riêng và đo thoải mái *trước* camera
+
+Điều kiện tiên quyết: trường duyệt cách hỏi phù hợp lứa tuổi, quyền đồng ý/từ chối, nơi lưu và người phụ trách; không khảo sát khi chưa bảo đảm không ảnh hưởng tới quyền tham gia. Người mời không phải giáo viên chấm điểm hay người có quyền lực đối với học sinh. Không ghi hình, đếm hay theo dõi người đi ngang. Chỉ tiếp cận người **đã tự nguyện dừng tương tác**; không hỏi lý do người không tham gia.
+
+1. Trước khi bật camera, giải thích lựa chọn và tình huống thực tế. Hỏi riêng, không trước nhóm: «Với cách này, bạn thấy thoải mái đến đâu nếu *chọn* bật camera?» Các lựa chọn: không thoải mái / chưa chắc / thoải mái / bỏ qua. Đây là câu hỏi tự xây dựng, **không phải thang đo tâm lý được kiểm định**; không yêu cầu biểu lộ lý do. Có thể thêm «Bạn có biết cách dừng không? Có / chưa rõ / bỏ qua» và «Ai có thể xem ảnh?», để kiểm tra hiểu biết, không chấm học sinh.
+2. Cho trả lời trên phiếu không tên bỏ vào hộp kín hoặc biểu mẫu riêng chỉ nếu thực sự bảo vệ được màn hình và dữ liệu; có lựa chọn bỏ qua từng câu và bỏ qua cả khảo sát. Không thu tên, lớp, số điện thoại, ảnh, lý do nhạy cảm hay mã liên kết ảnh. Không để nhân viên hoặc bạn bè nhìn lúc trả lời; thông báo ai được đọc, mục đích, thời hạn xóa cụ thể do trường phê duyệt. Nhóm nhỏ có thể bị nhận diện dù không ghi tên: gộp báo cáo hoặc không báo cáo chi tiết.
+3. Hỏi mở tùy chọn: «Điều gì cần rõ hơn để bạn tự quyết định?», «Bạn muốn thay đổi điều gì?». Không hỏi «vì sao bạn ngại?», không ghi nguyên văn chi tiết có thể nhận diện. Người từ chối khảo sát vẫn có cùng lựa chọn trải nghiệm.
+4. **Chỉ sau câu hỏi và khi đủ điều kiện đồng ý**, để khách chọn quan sát, thử không camera hoặc chủ động yêu cầu camera. Không lấy việc chọn camera làm bằng chứng thoải mái; không thu tỷ lệ người qua đường, không theo dấu hành trình cá nhân. Nếu cần so sánh phiên, chỉ tổng hợp câu trả lời tự nguyện theo phiên, nêu số trả lời và số bỏ qua, không nối từng câu với ảnh hay danh tính. Thiếu mẫu hoặc nhiều bỏ qua thì báo «chưa đủ cơ sở»; không khẳng định khác biệt do thay đổi một yếu tố.
+
+**Tiêu chí dừng [T]:** dừng ngay phần camera nếu có người không đồng ý lọt khung, người chơi yêu cầu dừng, có người khác nhìn/chụp ảnh trái ý, không giải thích được nơi lưu/xóa hoặc vi phạm quy định trường; che/tắt camera, ngừng hiển thị và xử lý cùng người phụ trách theo quy trình trường, không hứa xóa bản đã sao chép. Nếu học sinh báo áp lực hoặc không thoải mái, không tiếp tục thuyết phục; sửa điều kiện trước khi mời lại người khác. **Tín hiệu cần sửa [T]:** khách báo không hiểu ai xem được, không biết dừng, không có chỗ trả lời kín, hoặc chọn «chưa chắc/không thoải mái»; đọc ý kiến tự nguyện để xác định vấn đề, không đặt ngưỡng phần trăm thành công tùy tiện.
+
+Các lựa chọn chụp lại/xem lại và chia sẻ có phân tích riêng tại [chơi tiếp và sưu tập](../05-quay-lai-va-chia-se/choi-tiep-va-suu-tap.md) và [chia sẻ và ghi nhớ](../05-quay-lai-va-chia-se/chia-se-va-ghi-nho.md); lời mời và hiệu ứng Looking Glass xem [mời khách](../moi-khach.md), [Looking Glass](../looking-glass.md). Cách đo hiệu quả và giới hạn so sánh xem [đo hiệu quả](../../06-van-hanh/do-hieu-qua.md).
+
+## Nhật ký truy xuất và giới hạn
+
+Đã đọc toàn văn Nesi và Dhir trên PMC; ba bài Gilovich, Dickerson và Bandura chỉ đọc tóm tắt PubMed, không suy diễn chi tiết chưa thấy. Argus được dùng với bốn truy vấn về spotlight, thiếu niên/ảnh và đánh giá xã hội; kết quả bị suy giảm do các engine Brave, DuckDuckGo và Google CSE không phản hồi, một số truy vấn không có nguồn hữu dụng, một trang ScienceDirect không truy xuất được. Dùng tìm kiếm dự phòng để tìm bản gốc PubMed/PMC; các nguồn trên đã được mở trực tiếp. Một PDF đại học hết thời gian và một trang SAGE bị chặn, không dùng làm bằng chứng. Không có nguồn nào trực tiếp thử toàn bộ quy trình RBS trong trường Việt Nam; các bước thực hành và tiêu chí thử ở đây là đề xuất, không phải kết quả đã xác nhận.

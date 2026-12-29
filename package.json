@@ -1,22 +1,18 @@
 {
-  "name": "rbs-chaok",
+  "name": "rbs-photobooth",
   "private": true,
   "engines": {
-    "node": "26.x"
+    "node": ">=24"
   },
   "scripts": {
-    "postinstall": "npm install --prefix api && npm install --prefix web",
-    "dev": "concurrently -n api,web -c cyan,magenta \"npm run dev --prefix api\" \"npm run dev --prefix web\"",
-    "dev:web": "npm run dev --prefix web",
-    "dev:api": "npm run dev --prefix api",
-    "build": "npm run build --prefix web",
-    "test": "node --test api/remote.test.mjs api/test/*.test.mjs web/test/*.test.mjs web/tests/*.test.mjs",
-    "test:e2e": "npm run build && playwright test",
-    "start": "npm run start --prefix api",
-    "preview": "npm run build && npm run start"
+    "dev": "npm run build && npm start",
+    "preview": "npm --prefix web run dev",
+    "build": "npm --prefix web run build",
+    "start": "go -C backend run ./cmd/booth",
+    "test": "go -C backend test ./internal/session ./internal/httpapp ./internal/printrequests",
+    "test:e2e": "npm run build && playwright test --config web/playwright.e2e.config.ts && playwright test --config web/playwright.preview.config.ts"
   },
   "devDependencies": {
-    "@playwright/test": "^1.66.1",
-    "concurrently": "^9.2.1"
+    "@playwright/test": "^1.66.1"
   }
 }
