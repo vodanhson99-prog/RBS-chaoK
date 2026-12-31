@@ -15,9 +15,9 @@ Replace the Svelte frontend with Astro + React, preserve the booth, staff, guest
 - Existing TypeScript domain logic, API paths, image assets, WASM assets, CSS visual language, and user-visible behavior are preserved unless a route must change for the single-listener topology.
 - Blood serves API and durable media only on `127.0.0.1:8888` by default.
 - Astro serves frontend pages on `127.0.0.1:3000`.
-- Astro development and preview proxy `/api`, `/p`, `/edit`, `/guest`, and media requests to Blood `8888`; browser code uses same-origin relative URLs.
+- Astro proxies `/api/*` and only the two existing media subpaths `/p/:token/image` and `/p/:token/download` to Blood `8888`, in development and in the built Node server. Do not proxy the HTML paths `/p/:token`, `/edit/:invite` or `/guest/`. Browser code uses same-origin relative URLs.
 - QR and guest links use the frontend origin (`http://127.0.0.1:3000` locally, configured public Astro origin in deployment). Blood must not generate links containing the old guest listener port.
-- Blood no longer owns separate operator and guest listeners. Authorization remains in API handlers and route groups; collapsing listeners must not expose operator pages or staff APIs to unauthenticated users.
+- Blood no longer owns separate operator and guest listeners. Authorization remains in API handlers and route groups; collapsing listeners must not expose protected API data to unauthenticated users or operator pages to a public guest host.
 
 ## Route model
 
@@ -25,12 +25,10 @@ Replace the Svelte frontend with Astro + React, preserve the booth, staff, guest
 |---|---|---|
 | `/booth` | `src/pages/booth.astro` + `BoothApp` | Blood `/api/booth/*` |
 | `/staff` | `src/pages/staff.astro` + `StaffApp` | Blood `/api/staff/*` |
-| `/guest/` | `src/pages/guest/index.astro` + guest app | Blood guest APIs/assets |
-| `/edit/[invite]` | `src/pages/edit/[invite].astro` + edit app | Blood `/api/edit/*` |
-| `/p/[token]` | `src/pages/p/[token].astro` + pickup app | Blood `/api/pickup/*`, images, downloads |
-| `/ops/[...path]` | Astro static ops page/assets | Blood only for APIs |
+| `/edit/:invite` | `src/pages/edit/[invite].astro` + guest editor | Blood `/api/edit/*` |
+| `/p/:token` | `src/pages/p/[token].astro` + pickup app | Blood `/api/pickup/*`, images, downloads |
 
-Blood keeps API route contracts. HTML page responses move to Astro. Blood must return API/media responses for the paths Astro proxies and must not serve compiled Svelte HTML.
+Blood keeps API route contracts. Astro renders HTML and serves all frontend assets. The existing `/ops/` and `/guest/` asset namespaces, if used by deployed links, belong to Astro rather than the API proxy. Guest SSR checks token availability through the existing Blood API and preserves the unavailable response for invalid, expired or revoked links. Astro keeps the existing privacy headers on guest HTML.
 
 ## Frontend structure
 
@@ -41,14 +39,13 @@ web/
 ├── tsconfig.json
 ├── src/
 │   ├── layouts/BaseLayout.astro
-│   ├── pages/{booth,staff,guest,index}.astro
+│   ├── pages/{booth,staff,index}.astro
 │   ├── pages/edit/[invite].astro
 │   ├── pages/p/[token].astro
-│   ├── pages/ops/[...path].astro
+│   ├── middleware.ts       # Route boundary and streaming API/media proxy
 │   ├── components/react/
 │   │   ├── BoothApp.tsx
 │   │   ├── StaffApp.tsx
-│   │   ├── GuestApp.tsx
 │   │   ├── EditApp.tsx
 │   │   ├── PickupApp.tsx
 │   │   ├── CaptureScreen.tsx
@@ -65,20 +62,20 @@ Use React state/effects and small hooks for existing Svelte reactive behavior. D
 
 - `npm run dev` starts Astro on `3000` and Blood on `8888`.
 - `npm run build` builds Astro and Blood.
-- `npm start` starts the production frontend/backend pair using the built Astro output and `backend/booth.exe`.
+- Astro uses the Node adapter for SSR and the API/media proxy. `npm start` runs the built Node entrypoint and `backend/booth.exe`. Both launchers print the bound addresses after startup, stop the sibling if either fails, and stop both on Ctrl+C. `npm run dev` builds Blood only if its executable is missing or backend build inputs changed; Astro handles UI reloads without rebuilding Blood.
 - `RBS_BACKEND_ORIGIN` defaults to `http://127.0.0.1:8888` for Astro proxy configuration.
 - Blood accepts one `-listen 127.0.0.1:8888` (or equivalent) option. Old `-operator` and `-guest` listener options are removed after all callers and tests migrate.
-- E2E uses frontend `3000` and backend `8888`, with isolated data and credentials. No test starts ports `8120`, `8121`, `4181`, or `4182` for application services.
+- The default-port smoke test uses frontend `3000` and backend `8888`; Playwright may use an isolated frontend/backend port pair to coexist with local development. Each test server uses isolated data and credentials. Old listeners are not started.
 
 ## Security and data flow
 
 1. Browser requests Astro at `3000`.
 2. Astro proxies API/media requests to Blood at `8888` without exposing a second browser-facing API origin.
-3. Blood authenticates operator/staff cookies, enforces CSRF origin against the configured frontend origin, and applies guest route restrictions.
-4. QR links point to Astro's public origin; the frontend proxies the guest request to Blood.
-5. Cookies remain `HttpOnly`, `SameSite=Strict`, and `Secure` when the configured public origin is HTTPS.
+3. Astro separates local operator traffic from public guest traffic using configured frontend hosts. With a separate public host, use an explicit guest path/method allowlist; deny `/booth`, `/staff`, and operator/staff APIs on that host. Unknown hosts are rejected. Never grant operator access based on untrusted `X-Forwarded-*` headers. Blood binds loopback and independently checks role and expected origin on protected API routes. Do not rewrite a browser `Origin` into a trusted value before validation.
+4. QR links use the configured **guest frontend origin**, which defaults to the local frontend origin on port `3000`. For phone access, use a guest-only HTTPS host pointed at Astro, never at Blood. `-receive-only` disables booth/staff access and printing without invalidating existing pickup links.
+5. Operator/staff cookies keep `HttpOnly` and `SameSite=Strict`; `Secure` follows the **operator** frontend origin. Preserve separate roles and `.env` behavior. With `RBS_LOCAL_MODE=true` and loopback frontend origins, passwords may match and must each be at least 8 bytes. Otherwise require distinct values of at least 12 bytes each. Never read these passwords into Astro's client bundle.
 
-A public deployment must place Astro and Blood behind a trusted reverse proxy or expose Astro only. Blood must bind loopback by default.
+Stream JPEG bodies and downloads across the proxy; preserve status, content type, download disposition and `Set-Cookie`. The launcher must not publish the loopback API port externally. A public ingress must accept only the configured guest hostname and pass that hostname to Astro; it must never forward client-supplied host overrides or rewrite public requests onto the operator hostname.
 
 ## Migration sequence
 
@@ -97,7 +94,7 @@ A public deployment must place Astro and Blood behind a trusted reverse proxy or
 - `npm run dev` starts exactly Astro `3000` and Blood `8888` for application traffic.
 - Booth, staff, guest edit, pickup, camera capture, retake, phone handoff, downloads, print queue, payment, and recovery E2E tests pass.
 - API contract differential tests pass against the current Blood behavior baseline.
-- Unauthenticated requests cannot access booth/staff APIs or pages through the single listener.
+- Unauthenticated requests cannot access protected booth/staff API data. The sign-in views remain accessible on the configured operator host. Public guest hosts cannot access operator/staff pages or APIs even with an otherwise valid operator cookie. Wrong-origin writes are rejected.
 - QR links and guest URLs use frontend origin and remain usable after a booth restart with the same data directory.
 - No Go or Svelte dependency remains in the repository.
 
@@ -106,5 +103,5 @@ A public deployment must place Astro and Blood behind a trusted reverse proxy or
 - **React porting scope:** migrate one user journey at a time; retain existing E2E coverage.
 - **Camera/WASM regressions:** keep browser runtime assets unchanged and run Chromium tests with fake media.
 - **Single-listener authorization drift:** add explicit unauthorized and wrong-origin tests for operator/staff/guest groups.
-- **Astro proxy mismatch:** test JSON, multipart JPEG upload, binary image download, cookies, and redirects through port `3000`.
+- **Astro proxy mismatch:** test JSON, raw JPEG uploads, binary image downloads, cookies, and redirects through the frontend.
 - **Public-link origin drift:** derive QR/public links from one configured frontend origin and test them through the proxy.
