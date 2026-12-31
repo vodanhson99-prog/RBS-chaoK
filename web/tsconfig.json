@@ -1,6 +1,7 @@
 {
   "compilerOptions": {
     "target": "ES2022",
+    "jsx": "react-jsx",
     "lib": ["ES2022", "ES2024.Promise", "DOM", "DOM.Iterable"],
     "module": "ESNext",
     "moduleResolution": "Bundler",
@@ -12,7 +13,6 @@
   },
   "include": [
     "src",
-    "preview",
-    "vite.config.ts"
+    "preview"
   ]
 }

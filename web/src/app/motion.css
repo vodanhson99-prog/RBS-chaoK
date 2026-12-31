@@ -1,0 +1,52 @@
+:root {
+  --ease-out: cubic-bezier(.23, 1, .32, 1);
+  --ease-in-out: cubic-bezier(.77, 0, .175, 1);
+  --dur-press: 160ms;
+  --dur-state: 220ms;
+  --dur-enter: 340ms;
+  --stagger-step: 45ms;
+}
+
+@keyframes m-rise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+@keyframes m-settle { from { opacity: 0; transform: scale(.97); } to { opacity: 1; transform: none; } }
+@keyframes m-veil { from { opacity: 0; } }
+
+/* Entrance primitives */
+.m-rise { animation: m-rise var(--dur-enter) var(--ease-out) both; }
+.m-settle { animation: m-settle var(--dur-state) var(--ease-out) both; }
+.m-stagger > * { animation: m-rise var(--dur-enter) var(--ease-out) both; }
+.m-stagger > :nth-child(1) { animation-delay: 0ms; }
+.m-stagger > :nth-child(2) { animation-delay: calc(var(--stagger-step) * 1); }
+.m-stagger > :nth-child(3) { animation-delay: calc(var(--stagger-step) * 2); }
+.m-stagger > :nth-child(4) { animation-delay: calc(var(--stagger-step) * 3); }
+.m-stagger > :nth-child(5) { animation-delay: calc(var(--stagger-step) * 4); }
+.m-stagger > :nth-child(n + 6) { animation-delay: calc(var(--stagger-step) * 5); }
+
+/* Scroll reveal: the class is added by JS, so a failed script never hides content. */
+.m-reveal { opacity: 0; transform: translateY(10px); }
+.m-reveal[data-revealed] { opacity: 1; transform: none; transition: opacity var(--dur-enter) var(--ease-out), transform var(--dur-enter) var(--ease-out); }
+
+/* Press and hover feedback for user-facing pages only. */
+.motion-page button:not(:disabled),
+.motion-page .button,
+.motion-page summary { transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-state) ease, color var(--dur-state) ease, border-color var(--dur-state) ease, box-shadow var(--dur-state) var(--ease-out); }
+.motion-page button:not(:disabled):active,
+.motion-page .button:active { transform: scale(.97); }
+@media (hover: hover) and (pointer: fine) {
+  .motion-page button:not(:disabled):hover,
+  .motion-page .button:hover { transform: translateY(-1px); }
+  .motion-page button:not(:disabled):active,
+  .motion-page .button:active { transform: scale(.97); }
+}
+
+/* Dialog layout transition: anchored to centre, so no transform origin tricks. */
+.motion-page dialog[open] { animation: m-settle var(--dur-state) var(--ease-out); }
+.motion-page dialog::backdrop { animation: m-veil var(--dur-state) ease-out; }
+
+@media (prefers-reduced-motion: reduce) {
+  .m-rise, .m-settle, .m-stagger > *, .pixel-lobby .frame-step.m-stagger > *, .pixel-lobby .frame-grid.m-stagger > .frame-tile, .motion-page dialog[open], .motion-page dialog::backdrop { animation: m-veil var(--dur-state) ease; }
+  .m-reveal { opacity: 1; transform: none; }
+  .motion-page button:not(:disabled), .motion-page .button, .motion-page summary, .pixel-lobby .frame-tile { transition: background-color var(--dur-state) ease, border-color var(--dur-state) ease; }
+  .motion-page button:not(:disabled):hover, .motion-page .button:hover,
+  .motion-page button:not(:disabled):active, .motion-page .button:active { transform: none; }
+}

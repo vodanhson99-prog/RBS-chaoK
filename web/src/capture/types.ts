@@ -1,4 +1,4 @@
-import type { Snippet } from 'svelte'
+import type { ReactNode } from 'react'
 
 export type CaptureTheme = 'seoul' | 'magazine' | 'arcade' | 'tet' | 'lab'
 type Shot = { shot: number; total: number }
@@ -16,8 +16,12 @@ export type CaptureAction =
 export type CaptureScreenProps = {
   state: CaptureState
   theme: CaptureTheme
-  preview?: Snippet
+  preview?: ReactNode
   previewAspect?: number
   allowRetake?: boolean
+  kiosk?: boolean
+  gestureReady?: boolean
+  frameArt?: string
+  firstSeconds?: number
   onAction: (action: CaptureAction) => void
 }

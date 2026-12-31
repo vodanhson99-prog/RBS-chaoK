@@ -1,0 +1,1 @@
+npm ci and npm ci --prefix web separately; npm run build before npm start. Supply -data outside assets.

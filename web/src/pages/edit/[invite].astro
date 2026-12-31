@@ -1,0 +1,16 @@
+---
+import BaseLayout from '../../layouts/BaseLayout.astro'
+import App from '../../app/Receive'
+import { forward } from '../../middleware'
+const invite = Astro.params.invite ?? ''
+const response = await forward(Astro.request, `/api/edit/${encodeURIComponent(invite)}/availability`, Astro.url.host)
+  .catch(() => new Response('Backend unavailable', { status: 502 }))
+if (!response.ok) {
+  response.headers.set('Cache-Control', 'no-store')
+  response.headers.set('Referrer-Policy', 'no-referrer')
+  return response
+}
+Astro.response.headers.set('Cache-Control', 'no-store')
+Astro.response.headers.set('Referrer-Policy', 'no-referrer')
+---
+<BaseLayout title="Receive"><App client:only="react" invite={invite} /></BaseLayout>

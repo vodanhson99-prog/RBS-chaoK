@@ -1,0 +1,53 @@
+/// booth: cryptographic primitives over pinned AWS-LC (`anomaly_awslc_crypto` static archive,
+/// v5.19.0-1). Manifest fragment: see `crypto.fragment`; fetch the archive with
+/// `prepare-crypto.ps1`.
+///
+/// Wiring: `pub shareable extern service AwsLc` must be provided at a root
+/// (`provide { booth.AwsLc } { ... }`); every function below declares `needs { booth.AwsLc }`
+/// (or a caller supplies it via an enclosing layer that provides it).
+///
+/// Public API (namespace booth):
+///   pub shareable extern service AwsLc
+///       Raw AWS-LC `anomaly_awslc_RAND_bytes` / `anomaly_awslc_SHA256`.
+///   pub fn rand_text() -> str needs { AwsLc }
+///       16 bytes from AWS-LC `RAND_bytes`, RFC 4648 base32 no padding (26 chars), matching Go
+///       `crypto/rand.Text`. Traps if RAND_bytes fails (Go panics there too).
+///   pub fn sha256(data: [u8]) -> [u8; 32] needs { AwsLc }
+///       AWS-LC `SHA256`; traps if the digest call fails.
+///   pub fn constant_time_eq(a: [u8; 32], b: [u8; 32]) -> bool
+///       Branchless fixed-length comparison (Go `subtle.ConstantTimeCompare` equivalent).
+///   pub fn hmac_sha256(key: [u8], data: [u8]) -> str
+///       Not present; only RAND_bytes and SHA256 are linked.
+namespace booth
+
+/// Raw AWS-LC bindings. `shareable`: both entry points are stateless and thread-safe.
+pub shareable extern service AwsLc {
+    fn rand_bytes(mut buf: [u8]) -> i32 = "anomaly_awslc_RAND_bytes"
+    fn sha256(data: [u8], @ptr mut out: [u8]) -> u64 = "anomaly_awslc_SHA256"
+}
+
+/// 16 random bytes encoded as 26-character unpadded uppercase base32, same shape as Go
+/// `crypto/rand.Text`.
+pub fn rand_text() -> str needs { AwsLc } {
+    let raw: [u8; 16] = [0u8; 16]
+    let ok: i32 = AwsLc.rand_bytes(mut raw)
+    assert ok == 1
+    std.enc.base32_str(raw, std.enc.Base32.StandardNoPad)
+}
+
+/// SHA-256 digest of `data` via AWS-LC (`SHA256` returns the output pointer, NULL on failure).
+pub fn sha256(data: [u8]) -> [u8; 32] needs { AwsLc } {
+    let out: [u8; 32] = [0u8; 32]
+    let ok: u64 = AwsLc.sha256(data, mut out)
+    assert ok != 0u64
+    out
+}
+
+/// Constant-time equality for two 32-byte digests (no early exit, no secret-dependent branch).
+pub fn constant_time_eq(a: [u8; 32], b: [u8; 32]) -> bool {
+    let diff: u64 = 0u64
+    for i in 0..32u64 {
+        diff = diff | (a[i].to_u64() ^ b[i].to_u64())
+    }
+    diff == 0u64
+}

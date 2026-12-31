@@ -1,0 +1,468 @@
+/// booth: photo draft lifecycle and source staging, ported from `internal/session/draft.go`.
+///
+/// Public API (namespace booth). `now_ns` is UTC nanoseconds since the Unix epoch
+/// (`std.sys.Clock.wall().ns`); callers may pass a fixed/test clock value.
+///
+///   pub struct Draft { id, invite, claimed, device, frame_id; slots, total, epoch,
+///                      cancelled, uploaded, has_final }
+///   pub fn Draft.recovery_pending(d: Draft) -> bool
+///   pub enum DraftError { Forbidden, Claimed { id: str } }
+///       Guest access denial. `.Claimed { id }` mirrors Go's `Draft{ID, Claimed:"phone"}, ErrForbidden`.
+///   pub fn new_draft(db, slots, now_ns) -> str
+///   pub fn new_framed_draft(db, slots, frame_id, now_ns) -> str
+///   pub fn new_capture_draft(db, slots, frame_id, now_ns) -> str
+///   pub fn short_capture(db) -> bool
+///   pub fn set_short_capture(db, short) -> ()
+///   pub fn draft(db, key, guest, device, now_ns) -> Draft
+///   pub fn draft_source(db, key, index, data, guest, device, now_ns) -> Vec<u8>
+///   pub fn write_capture_source(db, key, index, data, epoch, now_ns) -> ()
+///   pub fn draft_invite(db, id, now_ns) -> Draft
+///   pub fn claim_draft(db, key, guest, device, now_ns) -> ()
+///   pub fn cancel_draft(db, id, now_ns) -> ()
+///   pub fn close_draft(db, id, now_ns) -> ()
+///   pub fn draft_reference(id) -> str
+///   pub fn recover_draft(db, reference, now_ns) -> Draft
+///   pub fn is_draft(db, id) -> bool
+///   pub fn final_draft(db, dir, key, guest, device, data, now_ns) -> DeliveryRecord
+///   pub fn draft_delivery(db, key, guest, device, now_ns) -> DeliveryRecord
+///   pub fn resume_draft(db, dir, key, guest, device, now_ns) -> DeliveryRecord
+namespace booth
+
+/// 7 days, matching the delivery window in `delivery.go`.
+priv const DRAFT_WINDOW_NS: i64 = 604_800_000_000_000i64
+pub const RECOVERY_DEVICE: str = "recovered"
+
+/// Guest access denial. `.Claimed { id }` carries the draft id Go returned alongside
+/// `ErrForbidden` when a phone already owns the draft; `.Forbidden` is the empty-draft denial.
+@derive(Eq, Show)
+pub enum DraftError {
+    Forbidden,
+    Claimed { id: str },
+}
+
+pub struct Draft {
+    pub id: str,
+    pub invite: str,
+    pub claimed: str,
+    pub device: str,
+    pub frame_id: str,
+    pub slots: i64,
+    pub total: i64,
+    pub epoch: i64,
+    pub cancelled: bool,
+    pub uploaded: i64,
+    pub has_final: bool,
+}
+
+pub fn Draft.recovery_pending(d: Draft) -> bool {
+    d.device == RECOVERY_DEVICE
+}
+
+priv fn draft_valid_after(now_ns: i64) -> i64 {
+    now_ns - DRAFT_WINDOW_NS
+}
+
+priv fn draft_row_text(row: sqlite.Row, index: u64) -> str {
+    match row.get(index) {
+        sqlite.Value.Text(text) => text,
+        _ => "",
+    }
+}
+
+priv fn draft_row_i64(row: sqlite.Row, index: u64) -> i64 {
+    match row.get(index) {
+        sqlite.Value.Integer(value) => value,
+        _ => 0i64,
+    }
+}
+
+/// Absent-row translation matching Go `session.absent`.
+priv fn draft_absent(value: i64) -> () fails { Error } {
+    if value == 0i64 { fail .Unavailable }
+}
+
+pub fn short_capture(db: sqlite.Db) -> bool needs { sqlite.Sqlite } fails { sqlite.Error } {
+    let rows = db.query("SELECT coalesce((SELECT short FROM capture_settings WHERE singleton=1),0)", [])?
+    if rows.len() == 0u64 { return false }
+    draft_row_i64(rows[0], 0u64) != 0i64
+}
+
+pub fn set_short_capture(db: sqlite.Db, short: bool) -> () needs { sqlite.Sqlite } fails { sqlite.Error } {
+    let value = if short { 1i64 } else { 0i64 }
+    let _ = db.execute(
+        "INSERT INTO capture_settings(singleton,short) VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET short=excluded.short",
+        [sqlite.Value.Integer(value)],
+    )?
+}
+
+pub fn new_draft(db: sqlite.Db, slots: i64, now_ns: i64) -> str needs { sqlite.Sqlite, AwsLc, std.mem.Arena } fails { Error, sqlite.Error } {
+    new_framed_draft(db, slots, "", now_ns)?
+}
+
+pub fn new_framed_draft(db: sqlite.Db, slots: i64, frame_id: str, now_ns: i64) -> str needs { sqlite.Sqlite, AwsLc, std.mem.Arena } fails { Error, sqlite.Error } {
+    new_framed_draft_inner(db, slots, frame_id, false, false, now_ns)?
+}
+
+pub fn new_capture_draft(db: sqlite.Db, slots: i64, frame_id: str, now_ns: i64) -> str needs { sqlite.Sqlite, AwsLc, std.mem.Arena } fails { Error, sqlite.Error } {
+    new_framed_draft_inner(db, slots, frame_id, true, false, now_ns)?
+}
+
+pub fn new_exact_capture_draft(db: sqlite.Db, slots: i64, frame_id: str, now_ns: i64) -> str needs { sqlite.Sqlite, AwsLc, std.mem.Arena } fails { Error, sqlite.Error } {
+    new_framed_draft_inner(db, slots, frame_id, true, true, now_ns)?
+}
+
+pub struct BoothControls {
+    pub welcome: bool,
+    pub interval_seconds: i64,
+    pub trigger_count: i64,
+}
+
+pub fn booth_controls(db: sqlite.Db) -> BoothControls needs { sqlite.Sqlite } fails { sqlite.Error } {
+    let rows = db.query("SELECT welcome,interval_seconds,trigger_count FROM booth_controls WHERE singleton=1", [])?
+    if rows.len() == 0u64 { return BoothControls { welcome: true, interval_seconds: 5i64, trigger_count: 0i64 } }
+    BoothControls { welcome: draft_row_i64(rows[0], 0u64) != 0i64, interval_seconds: draft_row_i64(rows[0], 1u64), trigger_count: draft_row_i64(rows[0], 2u64) }
+}
+
+priv fn new_framed_draft_inner(db: sqlite.Db, slots: i64, frame_id: str, managed: bool, exact: bool, now_ns: i64) -> str needs { sqlite.Sqlite, AwsLc, std.mem.Arena } fails { Error, sqlite.Error } {
+    if slots != 2i64 && slots != 3i64 && slots != 4i64 && slots != 6i64 { fail .Conflict }
+    if frame_id != "" {
+        let expected: i64 = match frame_id {
+            "rbs-k42-six" => 6i64,
+            "my-team-six-strip" => 4i64,
+            "robotics-four-blue" => 4i64,
+            "robotics-two-gray" => 2i64,
+            "robotics-four-navy" => 4i64,
+            "navy-four-strip" => 4i64,
+            _ => 0i64,
+        }
+        if expected != slots { fail .Conflict }
+    }
+    let id = rand_text()
+    let invite = rand_text()
+    db.exec("BEGIN IMMEDIATE")?
+    let committed = false
+    defer {
+        if !committed { let _ = try db.rollback() }
+    }
+    let _ = db.execute("INSERT INTO sessions(id) VALUES (?)", [sqlite.Value.Text(id.clone())])?
+    let _ = db.execute("INSERT INTO drafts(id,slots,invite,created_at) VALUES (?,?,?,?)", [
+        sqlite.Value.Text(id.clone()),
+        sqlite.Value.Integer(slots),
+        sqlite.Value.Text(invite),
+        sqlite.Value.Integer(now_ns),
+    ])?
+    if frame_id != "" {
+        let _ = db.execute("INSERT INTO draft_frames(draft_id,frame_id) VALUES (?,?)", [
+            sqlite.Value.Text(id.clone()),
+            sqlite.Value.Text(frame_id.clone()),
+        ])?
+    }
+    if managed {
+        let _ = db.execute(
+            "INSERT INTO draft_capture(draft_id,total) VALUES (?,? + CASE WHEN ?=1 OR (SELECT short FROM capture_settings WHERE singleton=1)=1 THEN 0 ELSE 2 END)",
+            [sqlite.Value.Text(id.clone()), sqlite.Value.Integer(slots), sqlite.Value.Integer(if exact { 1i64 } else { 0i64 })],
+        )?
+    }
+    db.exec("COMMIT")?
+    committed = true
+    id
+}
+
+/// Internal lookup used by every operation. Mirrors Go `Store.draft(ctx, key, guest)`:
+/// expired/absent/cancelled drafts are `Error.Unavailable`.
+priv fn draft_row(db: sqlite.Db, key: str, guest: bool, now_ns: i64) -> Draft needs { sqlite.Sqlite } fails { Error, sqlite.Error } {
+    let column = if guest { "invite" } else { "id" }
+    let sql = "SELECT drafts.id,drafts.invite,drafts.slots,drafts.claimed,drafts.device,drafts.cancelled,coalesce(draft_frames.frame_id,''),coalesce(draft_capture.total,drafts.slots+2),coalesce(draft_capture.epoch,0) FROM drafts LEFT JOIN draft_frames ON draft_frames.draft_id=drafts.id LEFT JOIN draft_capture ON draft_capture.draft_id=drafts.id WHERE drafts.$column=? AND drafts.created_at>? AND EXISTS (SELECT 1 FROM sessions WHERE sessions.id=drafts.id AND (issued_at IS NULL OR token IS NOT NULL))"
+    let rows = db.query(sql, [
+        sqlite.Value.Text(key.clone()),
+        sqlite.Value.Integer(draft_valid_after(now_ns)),
+    ])?
+    if rows.len() == 0u64 { fail .Unavailable }
+    let row = rows[0]
+    let d = Draft {
+        id: draft_row_text(row, 0u64),
+        invite: draft_row_text(row, 1u64),
+        slots: draft_row_i64(row, 2u64),
+        claimed: draft_row_text(row, 3u64),
+        device: draft_row_text(row, 4u64),
+        cancelled: draft_row_i64(row, 5u64) != 0i64,
+        frame_id: draft_row_text(row, 6u64),
+        total: draft_row_i64(row, 7u64),
+        epoch: draft_row_i64(row, 8u64),
+        uploaded: 0i64,
+        has_final: false,
+    }
+    if d.cancelled { fail .Unavailable }
+    d
+}
+
+/// Staff or guest metadata. Guest access with a different device fails; when a phone has
+/// claimed the draft the denial is `.Claimed { id }` so the handler can return its reference.
+pub fn draft(db: sqlite.Db, key: str, guest: bool, device: str, now_ns: i64) -> Draft needs { sqlite.Sqlite } fails { Error, DraftError, sqlite.Error } {
+    let d = draft_row(db, key, guest, now_ns)?
+    if guest && d.claimed != "" && (d.claimed != "phone" || d.device != digest(device)) {
+        if d.claimed == "phone" { fail DraftError.Claimed { id: d.id.clone() } }
+        fail DraftError.Forbidden
+    }
+    let rows = db.query(
+        "SELECT (SELECT count(*) FROM draft_sources ds WHERE ds.draft_id=? AND ds.idx=(SELECT count(*) FROM draft_sources prev WHERE prev.draft_id=ds.draft_id AND prev.idx<ds.idx)), state='ready' FROM sessions WHERE id=?",
+        [sqlite.Value.Text(d.id.clone()), sqlite.Value.Text(d.id.clone())],
+    )?
+    if rows.len() == 0u64 { fail .Unavailable }
+    let row = rows[0]
+    Draft {
+        uploaded: draft_row_i64(row, 0u64),
+        has_final: draft_row_i64(row, 1u64) != 0i64,
+        ..d
+    }
+}
+
+/// Go `DraftSource(ctx, key, index, data, guest, device)`: `.None` is an operator/guest GET
+/// (returns the stored JPEG); `.Some(bytes)` is an operator PUT (returns empty bytes). Captures
+/// have a nonzero epoch, so their writes must use `write_capture_source` or
+/// `replace_capture_source`; legacy drafts accept `.Some(bytes)` at implicit epoch 0.
+pub fn draft_source(db: sqlite.Db, key: str, index: i64, data: Option<Vec<u8>>, guest: bool, device: str, now_ns: i64) -> Vec<u8> needs { sqlite.Sqlite } fails { Error, DraftError, sqlite.Error } {
+    draft_source_inner(db, key, index, data, guest, device, 0i64, now_ns)?
+}
+
+pub fn write_capture_source(db: sqlite.Db, key: str, index: i64, data: [u8], epoch: i64, now_ns: i64) -> () needs { sqlite.Sqlite } fails { Error, DraftError, sqlite.Error } {
+    let _ = draft_source_inner(db, key, index, .Some(data.to_vec()), false, "", epoch, now_ns)?
+}
+
+priv fn draft_source_inner(db: sqlite.Db, key: str, index: i64, data: Option<Vec<u8>>, guest: bool, device: str, epoch: i64, now_ns: i64) -> Vec<u8> needs { sqlite.Sqlite } fails { Error, DraftError, sqlite.Error } {
+    let d = draft_row(db, key, guest, now_ns)?
+    if !guest && d.device == RECOVERY_DEVICE { fail .Conflict }
+    if index < 0i64 || index >= d.total { fail .Unavailable }
+    let bytes: [u8] = if data is .Some(blob) { blob.view_of() } else { [] }
+    if guest || data is .None {
+        if guest && d.claimed != "" && (d.claimed != "phone" || d.device != digest(device)) {
+            fail DraftError.Forbidden
+        }
+        let rows = db.query("SELECT jpeg FROM draft_sources WHERE draft_id=? AND idx=?", [
+            sqlite.Value.Text(d.id.clone()),
+            sqlite.Value.Integer(index),
+        ])?
+        if rows.len() == 0u64 { fail .Unavailable }
+        return match rows[0].get(0) {
+            sqlite.Value.Blob(blob) => blob,
+            _ => fail .Unavailable,
+        }
+    }
+    if d.epoch != epoch { fail .Conflict }
+    validate_jpeg(bytes)?
+    let rows = db.query("SELECT jpeg FROM draft_sources WHERE draft_id=? AND idx=?", [
+        sqlite.Value.Text(d.id.clone()),
+        sqlite.Value.Integer(index),
+    ])?
+    if rows.len() > 0u64 {
+        let prev = match rows[0].get(0) { sqlite.Value.Blob(blob) => blob, _ => Vec.new() }
+        if std.bytes.eq(prev.view_of(), bytes) { return Vec.new() }
+        fail .Conflict
+    }
+    if d.claimed != "" { fail .Conflict }
+    let _ = db.execute("INSERT INTO draft_sources(draft_id,idx,jpeg) VALUES(?,?,?)", [
+        sqlite.Value.Text(d.id.clone()),
+        sqlite.Value.Integer(index),
+        sqlite.Value.Blob(bytes.to_vec()),
+    ])?
+    Vec.new()
+}
+
+pub fn draft_invite(db: sqlite.Db, id: str, now_ns: i64) -> Draft needs { sqlite.Sqlite } fails { Error, sqlite.Error } {
+    let d = draft_row(db, id, false, now_ns)?
+    if d.device == RECOVERY_DEVICE || d.claimed == "phone" { fail .Conflict }
+    let count = draft_source_count(db, id)?
+    if count != d.total { fail .Conflict }
+    d
+}
+
+priv fn draft_source_count(db: sqlite.Db, id: str) -> i64 needs { sqlite.Sqlite } fails { sqlite.Error } {
+    let rows = db.query("SELECT count(*) FROM draft_sources WHERE draft_id=?", [sqlite.Value.Text(id.clone())])?
+    if rows.len() == 0u64 { return 0i64 }
+    draft_row_i64(rows[0], 0u64)
+}
+
+pub fn claim_draft(db: sqlite.Db, key: str, guest: bool, device: str, now_ns: i64) -> () needs { sqlite.Sqlite } fails { Error, sqlite.Error } {
+    let d = draft_row(db, key, guest, now_ns)?
+    if !guest && d.device == RECOVERY_DEVICE { fail .Conflict }
+    let owner = if guest { "phone" } else { "pc" }
+    let hash = if guest { digest(device) } else { "" }
+    if d.claimed != "" {
+        if d.claimed == owner && d.device == hash { return () }
+        fail .Conflict
+    }
+    let count = draft_source_count(db, d.id)?
+    if count != d.total { fail .Conflict }
+    let updated = db.query(
+        "UPDATE drafts SET claimed=?,device=? WHERE id=? AND invite=? AND claimed IS NULL AND cancelled=0 AND created_at>? AND EXISTS (SELECT 1 FROM sessions WHERE sessions.id=drafts.id AND (issued_at IS NULL OR token IS NOT NULL)) RETURNING id",
+        [
+            sqlite.Value.Text(owner.clone()),
+            sqlite.Value.Text(hash.clone()),
+            sqlite.Value.Text(d.id.clone()),
+            sqlite.Value.Text(d.invite.clone()),
+            sqlite.Value.Integer(draft_valid_after(now_ns)),
+        ],
+    )?
+    if updated.len() == 1u64 { return () }
+    let current = draft_row(db, key, guest, now_ns)?
+    if current.claimed == owner && current.device == hash { return () }
+    fail .Conflict
+}
+
+pub fn cancel_draft(db: sqlite.Db, id: str, now_ns: i64) -> () needs { sqlite.Sqlite } fails { Error, sqlite.Error } {
+    let rows = db.query("SELECT claimed,device,cancelled FROM drafts WHERE id=? AND created_at>?", [
+        sqlite.Value.Text(id.clone()),
+        sqlite.Value.Integer(draft_valid_after(now_ns)),
+    ])?
+    if rows.len() == 0u64 { fail .Unavailable }
+    let row = rows[0]
+    let claimed = draft_row_text(row, 0u64)
+    let device = draft_row_text(row, 1u64)
+    let cancelled = draft_row_i64(row, 2u64)
+    if claimed != "" || device == RECOVERY_DEVICE { fail .Conflict }
+    if cancelled != 0i64 { return () }
+    let updated = db.query(
+        "UPDATE drafts SET cancelled=1 WHERE id=? AND claimed IS NULL RETURNING id",
+        [sqlite.Value.Text(id.clone())],
+    )?
+    if updated.len() == 0u64 { fail .Conflict }
+}
+
+/// Abandons an unfinished booth draft without deleting its files.
+pub fn close_draft(db: sqlite.Db, id: str, now_ns: i64) -> () needs { sqlite.Sqlite } fails { Error, sqlite.Error } {
+    let rows = db.query(
+        "SELECT d.claimed,d.device,d.cancelled,s.state,s.issued_at FROM drafts d JOIN sessions s ON s.id=d.id WHERE d.id=? AND d.created_at>?",
+        [
+            sqlite.Value.Text(id.clone()),
+            sqlite.Value.Integer(draft_valid_after(now_ns)),
+        ],
+    )?
+    if rows.len() == 0u64 { fail .Unavailable }
+    let row = rows[0]
+    let owner = draft_row_text(row, 0u64)
+    let device = draft_row_text(row, 1u64)
+    let cancelled = draft_row_i64(row, 2u64)
+    let state = draft_row_text(row, 3u64)
+    let issued = match row.get(4u64) { sqlite.Value.Null => false, _ => true }
+    if owner == "phone" || device == RECOVERY_DEVICE || state == "ready" || issued { fail .Conflict }
+    if cancelled != 0i64 { return () }
+    let updated = db.query(
+        "UPDATE drafts SET cancelled=1 WHERE id=? AND created_at>? AND (claimed IS NULL OR claimed!='phone') AND EXISTS (SELECT 1 FROM sessions WHERE sessions.id=drafts.id AND state!='ready' AND issued_at IS NULL) RETURNING id",
+        [
+            sqlite.Value.Text(id.clone()),
+            sqlite.Value.Integer(draft_valid_after(now_ns)),
+        ],
+    )?
+    if updated.len() == 0u64 { fail .Conflict }
+}
+
+pub fn draft_reference(id: str) -> str {
+    let full = digest(id)
+    full[0..8].clone()
+}
+
+/// Rotates the invite, revoking both the old link and device ownership.
+pub fn recover_draft(db: sqlite.Db, reference: str, now_ns: i64) -> Draft needs { sqlite.Sqlite, AwsLc } fails { Error, sqlite.Error } {
+    if reference.len() != 8u64 { fail .Unavailable }
+    let rows = db.query(
+        "SELECT d.id,d.invite,d.slots,coalesce(f.frame_id,''),s.digest IS NULL AND s.issued_at IS NULL AND (coalesce(d.claimed,'')='phone' OR (d.claimed IS NULL AND coalesce(d.device,'')='recovered')) FROM drafts d JOIN sessions s ON s.id=d.id LEFT JOIN draft_frames f ON f.draft_id=d.id WHERE d.cancelled=0 AND d.created_at>?",
+        [sqlite.Value.Integer(draft_valid_after(now_ns))],
+    )?
+    let found = Draft {
+        id: "",
+        invite: "",
+        claimed: "",
+        device: "",
+        frame_id: "",
+        slots: 0i64,
+        total: 0i64,
+        epoch: 0i64,
+        cancelled: false,
+        uploaded: 0i64,
+        has_final: false,
+    }
+    let eligible = false
+    let matches: i64 = 0i64
+    for row in rows {
+        let candidate = Draft {
+            id: draft_row_text(row, 0u64),
+            invite: draft_row_text(row, 1u64),
+            slots: draft_row_i64(row, 2u64),
+            frame_id: draft_row_text(row, 3u64),
+            claimed: "",
+            device: "",
+            total: 0i64,
+            epoch: 0i64,
+            cancelled: false,
+            uploaded: 0i64,
+            has_final: false,
+        }
+        if draft_reference(candidate.id) == reference {
+            found = candidate
+            eligible = draft_row_i64(row, 4u64) != 0i64
+            matches += 1i64
+        }
+    }
+    if matches != 1i64 || !eligible { fail .Unavailable }
+    let old_invite = found.invite.clone()
+    let new_invite = rand_text()
+    let updated = db.query(
+        "UPDATE drafts SET invite=?,claimed=NULL,device='recovered' WHERE id=? AND invite=? AND cancelled=0 AND created_at>? AND (claimed='phone' OR (claimed IS NULL AND device='recovered')) AND EXISTS (SELECT 1 FROM sessions WHERE sessions.id=drafts.id AND digest IS NULL AND issued_at IS NULL) RETURNING id",
+        [
+            sqlite.Value.Text(new_invite.clone()),
+            sqlite.Value.Text(found.id.clone()),
+            sqlite.Value.Text(old_invite),
+            sqlite.Value.Integer(draft_valid_after(now_ns)),
+        ],
+    )?
+    if updated.len() != 1u64 { fail .Unavailable }
+    Draft { invite: new_invite, ..found }
+}
+
+pub fn is_draft(db: sqlite.Db, id: str) -> bool needs { sqlite.Sqlite } fails { sqlite.Error } {
+    let rows = db.query("SELECT count(*) FROM drafts WHERE id=?", [sqlite.Value.Text(id.clone())])?
+    if rows.len() == 0u64 { return false }
+    draft_row_i64(rows[0], 0u64) != 0i64
+}
+
+/// Editor check shared by final/delivery/resume: guests must own the phone claim; the
+/// operator must have claimed as `pc`.
+priv fn require_editor(d: Draft, guest: bool, device: str) -> () fails { Error, DraftError } {
+    if guest {
+        if d.claimed != "phone" || d.device != digest(device) { fail DraftError.Forbidden }
+    } else if d.claimed != "pc" {
+        fail Error.Conflict
+    }
+}
+
+/// Stores the final JPEG, publishes it, and returns its delivery link record.
+pub fn final_draft(db: sqlite.Db, dir: str, key: str, guest: bool, device: str, data: [u8], now_ns: i64) -> DeliveryRecord needs { sqlite.Sqlite, std.sys.Fs, std.sys.Random } fails { Error, DraftError, DeliveryError, sqlite.Error, std.sys.IoError, std.os.Errno } {
+    let d = draft_row(db, key, guest, now_ns)?
+    require_editor(d, guest, device)?
+    save_photo(db, dir, d.id, data)?
+    delivery_issue(db, dir, d.id, now_ns)?
+}
+
+/// Existing delivery for the current editor; absent/revoked/expired is `Error.Unavailable`.
+pub fn draft_delivery(db: sqlite.Db, key: str, guest: bool, device: str, now_ns: i64) -> DeliveryRecord needs { sqlite.Sqlite } fails { Error, DraftError, sqlite.Error } {
+    let d = draft_row(db, key, guest, now_ns)?
+    require_editor(d, guest, device)?
+    let rows = db.query(
+        "SELECT token,issued_at FROM sessions WHERE id=? AND token IS NOT NULL AND issued_at>?",
+        [
+            sqlite.Value.Text(d.id.clone()),
+            sqlite.Value.Integer(delivery_valid_after(now_ns)),
+        ],
+    )?
+    if rows.len() == 0u64 { fail .Unavailable }
+    let token = draft_row_text(rows[0], 0u64)
+    let issued = draft_row_i64(rows[0], 1u64)
+    DeliveryRecord { token, expires_at_ns: issued + DELIVERY_WINDOW_NS }
+}
+
+/// Publishes only an already verified final belonging to the current editor.
+pub fn resume_draft(db: sqlite.Db, dir: str, key: str, guest: bool, device: str, now_ns: i64) -> DeliveryRecord needs { sqlite.Sqlite, std.sys.Fs, std.sys.Random } fails { Error, DraftError, DeliveryError, sqlite.Error, std.sys.IoError, std.os.Errno } {
+    let d = draft_row(db, key, guest, now_ns)?
+    require_editor(d, guest, device)?
+    delivery_issue(db, dir, d.id, now_ns)?
+}

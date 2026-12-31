@@ -3,10 +3,18 @@ node_modules/
 *.log
 /.env
 /web/dist/
-/web/dist-app/
+/web/dist-astro/
+/web/.astro/
 /web/test-results/
 /backend/booth
 /backend/booth.exe
+/backend/vendor/
 /backend/rbs-data/
 /test-results/
 /playwright-report/
+
+# build / agent artifacts
+/web/dist-app/
+/.claude/worktrees/
+/.claude/settings.local.json
+/backend/%LOCALAPPDATA%RBS-chaoK-landata/

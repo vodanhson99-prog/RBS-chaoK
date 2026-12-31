@@ -1,0 +1,209 @@
+/// booth: operator/staff authentication, session cookies, and role-based cookie validation.
+/// Preserves `backend/internal/httpapp/routes.go` (New/login/logout/authorize/staff/cookieName/
+/// cookie/decode) behavior.
+///
+/// Public API (namespace booth):
+///   pub enum Role { Operator, Staff }
+///   pub fn role_for_path(path: [u8]) -> Role
+///       Staff iff `path` starts with `/api/staff/` (Go `staff(r)`).
+///   pub fn cookie_name_for(role: Role) -> str        // "rbs_staff" | "rbs_booth"
+///   pub fn cookie_path(role: Role) -> str            // "/api/staff/" | "/api/"
+///   pub struct Auth
+///   pub fn Auth.new(operator_password: str, staff_password: str, operator_origin: str) -> Auth needs { AwsLc }
+///       Hashes both passwords with AWS-LC SHA-256 once; remembers whether each is non-empty
+///       (Go rejects an empty configured password). Holds the in-memory key -> expiry map.
+///   pub fn Auth.login(mut auth: Auth, req: http.Request, now_ns: u64) -> http.Response needs { AwsLc }
+///       POST handler: strict JSON `{"password":"..."}` (Content-Type application/json else 415
+///       "Expected JSON\n"; malformed/unknown-field/>16 KiB body else 400 "Invalid JSON\n"), SHA-256
+///       + constant-time compare, empty-secret refusal (401), purge expired keys, insert key with
+///       8h TTL keyed by cookie name + token, set cookie, 200 `{"signedIn":true}\n`.
+///   pub fn Auth.logout(mut auth: Auth, req: http.Request) -> http.Response
+///       Deletes the presented session key, emits clearing `Set-Cookie` (Max-Age=0), 204.
+///   pub fn Auth.authorized(auth: Auth, req: http.Request, now_ns: u64) -> bool
+///       Valid cookie for the role implied by `req.path()`, session expires strictly after now.
+///   pub fn Auth.guard(auth: Auth, req: http.Request, now_ns: u64) -> Option<http.Response>
+///       `.None` when authorized, `.Some(401 "Unauthorized\n")` otherwise; use as
+///       `if auth.guard(req, now) is .Some(res) { return res }`.
+///   pub fn unauthorized() -> http.Response
+///       401 text/plain; charset=utf-8 "Unauthorized\n" with X-Content-Type-Options: nosniff.
+///   pub fn Auth.cookie_header(auth: Auth, role: Role, key: str, max_age: i64) -> str
+///       Exact Go `http.SetCookie` value: `name=key; Path=...; Max-Age=N; HttpOnly[; Secure];
+///       SameSite=Strict` (Secure iff operator_origin starts with "https://"; negative max_age
+///       writes Max-Age=0).
+///
+/// Caller wiring: hold `auth` as `std.sync.Shared.new_mutex<Auth>(Auth.new(...))` and invoke
+/// login/logout inside `Shared.with_mutex`; `guard` takes a borrow, so read it directly.
+/// `Auth.new` and `Auth.login` need `{ AwsLc }`: provide `booth.AwsLc` at the app root (or
+/// provide it inline in the layer handler). `authorized`/`guard`/`logout`/`cookie_header` do not.
+/// Role is selected from the request path, matching the Go two-cookie scheme (`rbs_staff` under
+/// `/api/staff/`, `rbs_booth` everywhere else).
+namespace booth
+
+pub const SESSION_TTL_NS: u64 = 28_800_000_000_000u64
+pub const SESSION_MAX_AGE: i64 = 28_800i64
+
+@derive(Eq, Show, Copy)
+pub enum Role {
+    Operator,
+    Staff,
+}
+
+/// Role implied by request path (Go `staff`): `/api/staff/` prefix means Staff.
+pub fn role_for_path(path: [u8]) -> Role {
+    if std.bytes.starts_with(path, b"/api/staff/") { Role.Staff } else { Role.Operator }
+}
+
+pub fn cookie_name_for(role: Role) -> str {
+    match role {
+        Role.Staff => "rbs_staff",
+        Role.Operator => "rbs_booth",
+    }
+}
+
+pub fn cookie_path(role: Role) -> str {
+    match role {
+        Role.Staff => "/api/staff/",
+        Role.Operator => "/api/",
+    }
+}
+
+pub struct Auth {
+    priv operator_origin: str,
+    priv operator_hash: [u8; 32],
+    priv staff_hash: [u8; 32],
+    priv has_operator: bool,
+    priv has_staff: bool,
+    priv keys: std.Map<str, u64>,
+}
+
+/// Builds auth state, hashing the configured passwords once (Go `httpapp.New`).
+pub fn Auth.new(operator_password: str, staff_password: str, operator_origin: str) -> Auth needs { AwsLc } {
+    Auth {
+        operator_origin: operator_origin.clone(),
+        operator_hash: sha256(operator_password),
+        staff_hash: sha256(staff_password),
+        has_operator: operator_password.len() > 0u64,
+        has_staff: staff_password.len() > 0u64,
+        keys: std.Map.new<str, u64>(),
+    }
+}
+
+/// 401 answer for missing/expired/wrong cookie.
+pub fn unauthorized() -> http.Response {
+    http_error(401u16, "Unauthorized")
+}
+
+/// Strict impersonation of Go's `decode` into `struct { Password string }` with
+/// `DisallowUnknownFields` and `MaxBytesReader(16<<10)`. Missing `password` decodes to `""`
+/// (then fails the empty/compare check), unknown fields and wrong types fail.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct LoginPayload {
+    password: str = "",
+}
+
+/// Exact Go `http.Cookie` serialization (Path, Max-Age, HttpOnly, Secure, SameSite=Strict).
+/// Negative `max_age` writes `Max-Age=0` (Go's expiry cookie for MaxAge < 0).
+pub fn Auth.cookie_header(auth: Auth, role: Role, key: str, max_age: i64) -> str {
+    let name: str = cookie_name_for(role)
+    let path: str = cookie_path(role)
+    let out: str = std.text.with_capacity(name.len() + key.len() + path.len() + 80u64)
+    out.push(name)
+    out.push("=")
+    out.push(key)
+    out.push("; Path=")
+    out.push(path)
+    out.push("; Max-Age=")
+    if max_age < 0i64 {
+        out.push("0")
+    } else {
+        out.push_u64(max_age.to_u64())
+    }
+    out.push("; HttpOnly")
+    if auth.operator_origin.starts_with("https://") {
+        out.push("; Secure")
+    }
+    out.push("; SameSite=Strict")
+    out
+}
+
+/// Cookie value for `role` from the request's Cookie header, if present.
+priv fn request_cookie(req: http.Request, role: Role) -> Option<str> {
+    let name: str = cookie_name_for(role)
+    match req.header("cookie") {
+        .Some(header) => http.Cookie.get(header, name),
+        .None => .None,
+    }
+}
+
+/// Go key map key: cookie name + cookie value.
+priv fn session_key(role: Role, token: str) -> str {
+    let name: str = cookie_name_for(role)
+    let out: str = std.text.with_capacity(name.len() + token.len())
+    out.push(name)
+    out.push(token)
+    out
+}
+
+/// Whether the request carries a live session for the role implied by its path.
+pub fn Auth.authorized(auth: Auth, req: http.Request, now_ns: u64) -> bool {
+    let role: Role = role_for_path(req.path())
+    let .Some(token) = request_cookie(req, role) else { return false }
+    if token.len() == 0u64 { return false }
+    let key: str = session_key(role, token)
+    match auth.keys.lookup_str(key) {
+        .Some(expiry) => now_ns < expiry,
+        .None => false,
+    }
+}
+
+/// `.Some(401)` when unauthorized, `.None` when the request may proceed.
+pub fn Auth.guard(auth: Auth, req: http.Request, now_ns: u64) -> Option<http.Response> {
+    if Auth.authorized(auth, req, now_ns) { .None } else { .Some(unauthorized()) }
+}
+
+/// Login handler (Go `App.login`).
+pub fn Auth.login(mut auth: Auth, req: http.Request, now_ns: u64) -> http.Response needs { AwsLc } {
+    let payload: LoginPayload = match decode_json<LoginPayload>(req) {
+        .Ok(p) => p,
+        .Err(answer) => return answer,
+    }
+    let role: Role = role_for_path(req.path())
+    let sum: [u8; 32] = sha256(payload.password)
+    let configured: bool = match role {
+        Role.Staff => auth.has_staff,
+        Role.Operator => auth.has_operator,
+    }
+    let expected: [u8; 32] = match role {
+        Role.Staff => auth.staff_hash,
+        Role.Operator => auth.operator_hash,
+    }
+    if !configured || !constant_time_eq(sum, expected) {
+        return unauthorized()
+    }
+    let token: str = rand_text()
+    let expiry: u64 = now_ns + SESSION_TTL_NS
+    auth.keys.retain(|_k: str, exp: u64| -> bool { now_ns < exp })
+    let composite: str = session_key(role, token)
+    auth.keys.insert(composite, expiry)
+    let cookie: str = Auth.cookie_header(auth, role, token, SESSION_MAX_AGE)
+    http.Response.text(200u16, "{\"signedIn\":true}\n")
+        .with_header("Content-Type", "application/json")
+        .with_header("Set-Cookie", cookie)
+}
+
+/// Logout handler (Go `App.logout`); the caller must run `guard` first like `authorize`.
+pub fn Auth.logout(mut auth: Auth, req: http.Request) -> http.Response {
+    let role: Role = role_for_path(req.path())
+    match request_cookie(req, role) {
+        .Some(token) => {
+            if token.len() > 0u64 {
+                let key: str = session_key(role, token)
+                let _ = auth.keys.remove(key)
+            }
+        },
+        .None => {},
+    }
+    let cookie: str = Auth.cookie_header(auth, role, "", -1i64)
+    http.Response.no_content().with_header("Set-Cookie", cookie)
+}

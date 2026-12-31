@@ -1,0 +1,289 @@
+namespace booth
+
+struct StoreSpyState {
+    syncs: u64,
+    closes: u64,
+    renames: u64,
+    reads: u64,
+    stable: bool,
+    synced_before_rename: bool,
+    closed_before_rename: bool,
+    fail_rename: bool,
+}
+
+priv shareable service StoreSpy {
+    fn reset(fail_rename: bool);
+    fn snapshot() -> (u64, u64, u64, bool, bool, bool);
+    fn on_read();
+    fn on_sync(how: std.os.SyncMode);
+    fn on_close();
+    fn on_rename() -> bool;
+}
+
+priv layer StoreSpyLive: StoreSpy {
+    let state: std.sync.Shared<std.sync.Mutex<StoreSpyState>> =
+        std.sync.Shared.new_mutex<StoreSpyState>(StoreSpyState {
+            syncs: 0u64,
+            closes: 0u64,
+            renames: 0u64,
+            reads: 0u64,
+            stable: false,
+            synced_before_rename: false,
+            closed_before_rename: false,
+            fail_rename: false,
+        })
+    fn reset(fail_rename: bool) {
+        state.with_mutex { s => {
+            s.syncs = 0u64
+            s.closes = 0u64
+            s.renames = 0u64
+            s.reads = 0u64
+            s.stable = false
+            s.synced_before_rename = false
+            s.closed_before_rename = false
+            s.fail_rename = fail_rename
+        } }
+    }
+    fn snapshot() -> (u64, u64, u64, bool, bool, bool) {
+        state.with_mutex { s => (s.syncs, s.renames, s.reads, s.stable, s.synced_before_rename, s.closed_before_rename) }
+    }
+    fn on_read() { state.with_mutex { s => { s.reads += 1u64 } } }
+    fn on_sync(how: std.os.SyncMode) {
+        state.with_mutex { s => {
+            s.syncs += 1u64
+            s.stable = how is std.os.SyncMode.Stable
+        } }
+    }
+    fn on_close() { state.with_mutex { s => { s.closes += 1u64 } } }
+    fn on_rename() -> bool {
+        state.with_mutex { s => {
+            s.renames += 1u64
+            s.synced_before_rename = s.syncs > 0u64
+            s.closed_before_rename = s.closes > 0u64
+            s.fail_rename
+        } }
+    }
+}
+
+priv layer StoreSpyFs: std.sys.Fs needs { std.sys.Fs, StoreSpy } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        StoreSpy.on_read()
+        std.sys.Fs.read(path)?
+    }
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        std.sys.Fs.sync(fd, how)?
+        StoreSpy.on_sync(how)
+    }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        std.sys.Fs.close(move fd)?
+        StoreSpy.on_close()
+    }
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        if StoreSpy.on_rename() { fail std.sys.io(std.sys.IoKind.Denied, from) }
+        std.sys.Fs.rename(from, to)?
+    }
+    ..
+}
+priv fn sample(value: u8) -> Vec<u8> fails { image.Error } {
+    let pixels = Vec.filled(16u64 * 16u64 * 4u64, value)
+    let img = image.Image { w: 16u32, h: 16u32, pixels }
+    image.jpeg_encode(img, 90u32)?
+}
+
+priv fn db_gets(db: sqlite.Db, id: str) -> Option<(str, Option<str>)> needs { sqlite.Sqlite } fails { sqlite.Error } {
+    let rows = db.query("SELECT state, digest FROM sessions WHERE id=?", [sqlite.Value.Text(id.clone())])?
+    if rows.len() == 0u64 { return .None }
+    let state = match rows[0u64].get(0) { sqlite.Value.Text(text) => text, _ => "" }
+    let saved: Option<str> = match rows[0u64].get(1) { sqlite.Value.Text(text) => Option.Some(text), _ => Option.None }
+    .Some((state, saved))
+}
+
+test "digest matches SHA-256" {
+    assert digest(b"abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert digest(b"") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}
+
+test "validate_jpeg accepts a real JPEG and rejects invalid data" {
+    let good = sample(255u8)?
+    validate_jpeg(good.view_of())?
+    let bads: [Vec<u8>; 4] = [
+        Vec.new(),
+        b"\xff\xd8\xff".to_vec(),
+        b"not a jpeg".to_vec(),
+        b"\x89PNG\r\n\x1a\n".to_vec(),
+    ]
+    for bad in bads {
+        let failed = try { validate_jpeg(bad.view_of())?; false } catch { _ => true }
+        assert failed
+    }
+    let cut = good.clone()
+    cut.truncate(good.len() / 2u64)
+    let rejected = try { validate_jpeg(cut.view_of())?; false } catch { _ => true }
+    assert rejected
+}
+
+test "save_photo persists, is idempotent, and conflicts" {
+    provide { std.sys.Host, std.mem.Arena, sqlite.Sqlite } {
+        let tmp = std.test.TempDir.with_prefix("booth-save")?
+        defer tmp.close_quiet()
+        let dir = tmp.path()
+        let db = store_open(dir)?
+        defer sqlite.Db.close(move db)
+        let id = new_session(db)?
+        assert id.len == 26u64
+        let first = sample(255u8)?
+        let other = sample(64u8)?
+        save_photo(db, dir, id, first.view_of())?
+        let on_disk = std.sys.Fs.read("$dir/$id.jpg")?
+        assert std.bytes.eq(on_disk, first.view_of())
+        assert db_gets(db, id)? is .Some(("ready", .Some(saved))) && saved == digest(first.view_of())
+        save_photo(db, dir, id, first.view_of())?
+        let conflict = try { save_photo(db, dir, id, other.view_of())?; false } catch { Error.Conflict => true, _ => ? }
+        assert conflict
+        let missing = try { save_photo(db, dir, "missing-id", first.view_of())?; false } catch { Error.Unavailable => true, _ => ? }
+        assert missing
+    }
+}
+
+test "invalid JPEG is rejected before any publication" {
+    provide { std.sys.Host, std.mem.Arena, sqlite.Sqlite } {
+        let tmp = std.test.TempDir.with_prefix("booth-invalid")?
+        defer tmp.close_quiet()
+        let dir = tmp.path()
+        let db = store_open(dir)?
+        defer sqlite.Db.close(move db)
+        let id = new_session(db)?
+        let rejected = try { save_photo(db, dir, id, b"not a jpeg")?; false } catch { Error.InvalidJPEG => true, _ => ? }
+        assert rejected
+        assert db_gets(db, id)? is .Some(("empty", .None))
+        assert !(std.sys.Fs.exists("$dir/$id.jpg")?)
+        assert !(std.sys.Fs.exists("$dir/$id.part")?)
+    }
+}
+
+test "reopen recovers a staged photo on real disk" {
+    provide { std.sys.Host, std.mem.Arena, sqlite.Sqlite } {
+        let tmp = std.test.TempDir.with_prefix("booth-recover")?
+        defer tmp.close_quiet()
+        let dir = tmp.path()
+        let first = sample(255u8)?
+        let other = sample(64u8)?
+        let id = prepare_staged(dir, first.view_of())?
+        let reopened = store_open(dir)?
+        defer sqlite.Db.close(move reopened)
+        assert db_gets(reopened, id)? is .Some(("ready", .Some(saved))) && saved == digest(first.view_of())
+        let on_disk = std.sys.Fs.read("$dir/$id.jpg")?
+        assert std.bytes.eq(on_disk, first.view_of())
+        try { save_photo(reopened, dir, id, other.view_of())? } catch { Error.Conflict => (), _ => ? }
+        assert std.bytes.eq(std.sys.Fs.read("$dir/$id.jpg")?, first.view_of())
+    }
+}
+
+test "reopen recovers a synced .part file and drops corrupt staging" {
+    provide { std.sys.Host, std.mem.Arena, sqlite.Sqlite } {
+        let tmp = std.test.TempDir.with_prefix("booth-part")?
+        defer tmp.close_quiet()
+        let dir = tmp.path()
+        let data = sample(120u8)?
+        let (good, bad) = prepare_staging_pair(dir, data.view_of())?
+        std.sys.Fs.write("$dir/$good.part", data.clone())?
+        std.sys.Fs.write("$dir/$bad.part", b"corrupt".to_vec())?
+        let reopened = store_open(dir)?
+        defer sqlite.Db.close(move reopened)
+        assert db_gets(reopened, good)? is .Some(("ready", .Some(saved))) && saved == digest(data.view_of())
+        assert std.bytes.eq(std.sys.Fs.read("$dir/$good.jpg")?, data.view_of())
+        assert !(std.sys.Fs.exists("$dir/$good.part")?)
+        assert db_gets(reopened, bad)? is .Some(("staging", .Some(_)))
+        assert !(std.sys.Fs.exists("$dir/$bad.part")?)
+        assert !(std.sys.Fs.exists("$dir/$bad.jpg")?)
+    }
+}
+
+test "save syncs and closes .part before promote, and rename failure preserves .part" {
+    provide { std.sys.Host, StoreSpyLive, StoreSpyFs, std.mem.Arena, sqlite.Sqlite } {
+        let tmp = std.test.TempDir.with_prefix("booth-sync")?
+        defer tmp.close_quiet()
+        let dir = tmp.path()
+        let db = store_open(dir)?
+        defer sqlite.Db.close(move db)
+        let data = sample(200u8)?
+
+        let good = new_session(db)?
+        StoreSpy.reset(false)
+        save_photo(db, dir, good, data.view_of())?
+        let (syncs, renames, reads, stable, synced_before, closed_before) = StoreSpy.snapshot()
+        assert syncs == 1u64 && renames == 1u64 && reads == 0u64
+        assert stable && synced_before && closed_before
+        assert std.bytes.eq(std.sys.Fs.read("$dir/$good.jpg")?, data.view_of())
+        assert !(std.sys.Fs.exists("$dir/$good.part")?)
+
+        let denied = new_session(db)?
+        StoreSpy.reset(true)
+        let failed = try { save_photo(db, dir, denied, data.view_of())?; false } catch { std.sys.IoError { .. } => true, _ => ? }
+        assert failed
+        let (syncs2, renames2, _, stable2, synced_before2, closed_before2) = StoreSpy.snapshot()
+        assert syncs2 == 1u64 && renames2 == 1u64
+        assert stable2 && synced_before2 && closed_before2
+        assert std.bytes.eq(std.sys.Fs.read("$dir/$denied.part")?, data.view_of())
+        assert !(std.sys.Fs.exists("$dir/$denied.jpg")?)
+    }
+}
+
+test "recover rejects oversized image by stat without reading file bytes" {
+    provide { std.sys.Host, StoreSpyLive, StoreSpyFs, std.mem.Arena, sqlite.Sqlite } {
+        let tmp = std.test.TempDir.with_prefix("booth-oversize")?
+        defer tmp.close_quiet()
+        let dir = tmp.path()
+        let data = sample(120u8)?
+        let id: str = {
+            let db = store_open(dir)?
+            defer sqlite.Db.close(move db)
+            let id = new_session(db)?
+            let _ = db.execute("UPDATE sessions SET state='staging', digest=? WHERE id=?", [
+                sqlite.Value.Text(digest(data.view_of())),
+                sqlite.Value.Text(id.clone()),
+            ])?
+            id
+        }
+        let path = "$dir/$id.jpg"
+        {
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.Truncate, 384u32)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.truncate(fd, MAX_JPEG_BYTES + 1u64)?
+        }
+
+        StoreSpy.reset(false)
+        let reopened = store_open(dir)?
+        defer sqlite.Db.close(move reopened)
+        let (_, _, reads, _, _, _) = StoreSpy.snapshot()
+        assert reads == 0u64
+        assert db_gets(reopened, id)? is .Some(("staging", .Some(_)))
+        assert !(std.sys.Fs.exists("$dir/$id.part")?)
+    }
+}
+
+priv fn prepare_staged(dir: str, data: [u8]) -> str needs { std.sys.Host, std.mem.Arena, sqlite.Sqlite, std.sys.Random } fails { sqlite.Error, std.sys.IoError, std.os.Errno, Error } {
+    let db = store_open(dir)?
+    defer sqlite.Db.close(move db)
+    let id = new_session(db)?
+    save_photo(db, dir, id, data)?
+    // Simulate a crash after the image was renamed but before state became ready.
+    let _ = db.execute("UPDATE sessions SET state='staging' WHERE id=?", [sqlite.Value.Text(id.clone())])?
+    id
+}
+
+priv fn prepare_staging_pair(dir: str, data: [u8]) -> (str, str) needs { std.sys.Host, std.mem.Arena, sqlite.Sqlite, std.sys.Random } fails { sqlite.Error, std.sys.IoError, std.os.Errno, Error } {
+    let db = store_open(dir)?
+    defer sqlite.Db.close(move db)
+    let good = new_session(db)?
+    let bad = new_session(db)?
+    let _ = db.execute("UPDATE sessions SET state='staging', digest=? WHERE id=?", [
+        sqlite.Value.Text(digest(data)),
+        sqlite.Value.Text(good.clone()),
+    ])?
+    let _ = db.execute("UPDATE sessions SET state='staging', digest=? WHERE id=?", [
+        sqlite.Value.Text(digest(data)),
+        sqlite.Value.Text(bad.clone()),
+    ])?
+    (good, bad)
+}

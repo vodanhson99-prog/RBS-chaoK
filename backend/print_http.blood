@@ -1,0 +1,279 @@
+/// HTTP route handlers for print requests, settings, payments and delivery.
+/// Port of internal/httpapp/print.go; caller supplies authentication and host/origin checks.
+namespace booth
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct PrintKindBody {
+    kind: str = ""
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct PrintSettingsBody {
+    accepting: Option<bool> = .None
+}
+
+@derive(std.Json)
+priv struct PrintSettingsResponse {
+    accepting: bool = false
+}
+
+priv enum JsonBodyError {
+    NotJson,
+    Bad
+}
+
+priv fn error_text(status: u16, message: str) -> http.Response {
+    http.Response {
+        status,
+        content_type: "text/plain; charset=utf-8",
+        headers: "X-Content-Type-Options: nosniff\r\n",
+        body: http.Body.Text("${message}\n"),
+    }
+}
+
+priv fn error_response(err: PrintError) -> http.Response {
+    match err {
+        .Unavailable => error_text(404u16, "Link hoặc ảnh không còn khả dụng."),
+        .Conflict => error_text(409u16, "Dữ liệu đã đổi. Kiểm tra lại trước khi tiếp tục."),
+        .TooLarge => error_text(413u16, "Ảnh vượt giới hạn dung lượng."),
+        .Invalid | .InvalidJpeg => error_text(400u16, "Dữ liệu không hợp lệ."),
+        _ => error_text(500u16, "Không thể hoàn tất. Thử lại sau."),
+    }
+}
+
+priv fn json_reply<T: std.Json>(status: u16, value: T) -> http.Response {
+    http.Response {
+        status,
+        content_type: "application/json",
+        headers: "",
+        body: http.Body.Text("${std.json.encode(value)}\n"),
+    }
+}
+
+priv fn jpeg_reply(move data: Vec<u8>) -> http.Response {
+    http.Response {
+        status: 200u16,
+        content_type: "image/jpeg",
+        headers: "",
+        body: http.Body.Bytes(move data),
+    }
+}
+
+priv fn media_type(header: Option<str>) -> str {
+    match header {
+        .Some(value) => {
+            let parts = value.split(";")
+            let base = if parts.len() > 0u64 { parts[0].trim() } else { "" }
+            std.text.ascii_lower_str(base)
+        },
+        .None => "",
+    }
+}
+
+priv fn read_json<T: std.Json>(req: http.Request) -> Result<T, JsonBodyError> {
+    if media_type(req.header("Content-Type")) != "application/json" {
+        return .Err(.NotJson)
+    }
+    let bytes = req.body_bytes()
+    if bytes.len() > 16_384u64 {
+        return .Err(.Bad)
+    }
+    let text: str = try {
+        std.bytes.to_str(bytes)?
+    } catch {
+        _ => return .Err(.Bad),
+    }
+    try {
+        .Ok(std.json.decode<T>(text)?)
+    } catch {
+        _ => .Err(.Bad),
+    }
+}
+
+priv fn decode_segment(raw: str) -> Option<str> {
+    try {
+        let bytes = std.enc.percent_decode_bytes(raw)?
+        let out = std.bytes.to_str(bytes.view_of())?
+        Option<str>.Some(out)
+    } catch {
+        _ => Option<str>.None,
+    }
+}
+
+priv fn id_prefix(id: str) -> str {
+    let bytes: [u8] = id
+    let n = if bytes.len() > 8u64 { 8u64 } else { bytes.len() }
+    try {
+        std.bytes.to_str(bytes[0..n])?
+    } catch {
+        _ => "",
+    }
+}
+
+pub fn print_request(mut req: http.Request, db: sqlite.Db, dir: str, guest: bool) -> http.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Random, sqlite.Sqlite } {
+    try {
+        route_print(req, db, dir, guest)?
+    } catch {
+        e => error_response(e),
+    }
+}
+
+priv fn route_print(req: http.Request, db: sqlite.Db, dir: str, guest: bool) -> http.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Random, sqlite.Sqlite } fails { PrintError } {
+    print_init(db)?
+    if guest {
+        route_guest(req, db, dir)?
+    } else {
+        route_staff(req, db, dir)?
+    }
+}
+
+priv fn route_guest(req: http.Request, db: sqlite.Db, dir: str) -> http.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Random, sqlite.Sqlite } fails { PrintError } {
+    let path: str = try {
+        std.bytes.to_str(req.path())?
+    } catch {
+        _ => return http.Response.status(404u16),
+    }
+    let parts = path.split("/")
+    if parts.len() != 5u64 || parts[1] != "api" || parts[2] != "sessions" || parts[4] != "print-requests" || parts[3].len() == 0u64 {
+        return http.Response.status(404u16)
+    }
+    let token = match decode_segment(parts[3]) {
+        .Some(value) => value,
+        .None => return http.Response.status(404u16),
+    }
+    let method = req.method()
+    if method == http.Method.Get || method == http.Method.Head {
+        let list = print_for_guest(db, dir, token)?
+        return json_reply(200u16, list)
+    }
+    if method == http.Method.Post {
+        return guest_post(req, db, dir, token)?
+    }
+    http.Response.wrong_method("GET, HEAD, POST")
+}
+
+priv fn guest_post(req: http.Request, db: sqlite.Db, dir: str, token: str) -> http.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Random, sqlite.Sqlite } fails { PrintError } {
+    let ct = media_type(req.header("Content-Type"))
+    if ct == "application/json" {
+        let body = match read_json<PrintKindBody>(req) {
+            .Ok(value) => value,
+            .Err(.NotJson) => return error_text(415u16, "Expected JSON"),
+            .Err(.Bad) => return error_text(400u16, "Invalid JSON"),
+        }
+        if body.kind != "original" {
+            return error_response(PrintError.Invalid)
+        }
+        let (created_request, created) = print_add(db, dir, token, Option<Vec<u8>>.None)?
+        let status = if created { 201u16 } else { 200u16 }
+        return json_reply(status, created_request)
+    }
+    if ct == "image/jpeg" {
+        let body = req.body_bytes()
+        if body.len() > MAX_JPEG_BYTES {
+            return error_response(PrintError.TooLarge)
+        }
+        if body.len() == 0u64 {
+            return error_response(PrintError.InvalidJpeg)
+        }
+        let data: Vec<u8> = Vec.with_capacity(body.len())
+        data.push_bytes(body)
+        let (created_request, created) = print_add(db, dir, token, Option<Vec<u8>>.Some(move data))?
+        let status = if created { 201u16 } else { 200u16 }
+        return json_reply(status, created_request)
+    }
+    error_text(415u16, "Unsupported format")
+}
+
+priv fn route_staff(req: http.Request, db: sqlite.Db, dir: str) -> http.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Random, sqlite.Sqlite } fails { PrintError } {
+    let path: str = try {
+        std.bytes.to_str(req.path())?
+    } catch {
+        _ => return http.Response.status(404u16),
+    }
+    let parts = path.split("/")
+    let method = req.method()
+    if parts.len() == 4u64 && parts[1] == "api" && parts[2] == "staff" {
+        if parts[3] == "print-settings" {
+            if method == http.Method.Get || method == http.Method.Head {
+                let accepting = print_accepting(db)?
+                return json_reply(200u16, PrintSettingsResponse { accepting: accepting })
+            }
+            if method == http.Method.Put {
+                let body = match read_json<PrintSettingsBody>(req) {
+                    .Ok(value) => value,
+                    .Err(.NotJson) => return error_text(415u16, "Expected JSON"),
+                    .Err(.Bad) => return error_text(400u16, "Invalid JSON"),
+                }
+                match body.accepting {
+                    .Some(accepting) => {
+                        print_set_accepting(db, accepting)?
+                        return json_reply(200u16, PrintSettingsResponse { accepting: accepting })
+                    },
+                    .None => return error_response(PrintError.Invalid),
+                }
+            }
+            return http.Response.wrong_method("GET, HEAD, PUT")
+        }
+        if parts[3] == "print-requests" {
+            if method == http.Method.Get || method == http.Method.Head {
+                let list = print_for_staff(db)?
+                return json_reply(200u16, list)
+            }
+            return http.Response.wrong_method("GET, HEAD")
+        }
+        if parts[3] == "print-payments" {
+            if method == http.Method.Post {
+                let payment = match read_json<PrintPayment>(req) {
+                    .Ok(value) => value,
+                    .Err(.NotJson) => return error_text(415u16, "Expected JSON"),
+                    .Err(.Bad) => return error_text(400u16, "Invalid JSON"),
+                }
+                let approval = print_confirm(db, dir, payment)?
+                return json_reply(200u16, approval)
+            }
+            return http.Response.wrong_method("POST")
+        }
+        return http.Response.status(404u16)
+    }
+    if parts.len() == 6u64 && parts[1] == "api" && parts[2] == "staff" && parts[3] == "print-requests" && parts[4].len() > 0u64 {
+        let id = match decode_segment(parts[4]) {
+            .Some(value) => value,
+            .None => return http.Response.status(404u16),
+        }
+        let action = parts[5]
+        if action == "deliver" {
+            if method == http.Method.Post {
+                print_deliver(db, id)?
+                return http.Response.no_content()
+            }
+            return http.Response.wrong_method("POST")
+        }
+        if action == "discard" {
+            if method == http.Method.Post {
+                print_discard(db, id)?
+                return http.Response.no_content()
+            }
+            return http.Response.wrong_method("POST")
+        }
+        if action == "download" {
+            if method == http.Method.Get || method == http.Method.Head {
+                let data = print_download(db, dir, id)?
+                let prefix = id_prefix(id)
+                let disposition = "attachment; filename=RBS-print-${prefix}.jpg"
+                let res = jpeg_reply(move data)
+                return res.with_header("Content-Disposition", disposition)
+            }
+            return http.Response.wrong_method("GET, HEAD")
+        }
+        if action == "preview" {
+            if method == http.Method.Get || method == http.Method.Head {
+                let data = print_preview(db, dir, id)?
+                return jpeg_reply(move data)
+            }
+            return http.Response.wrong_method("GET, HEAD")
+        }
+    }
+    http.Response.status(404u16)
+}

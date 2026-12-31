@@ -1,0 +1,227 @@
+namespace booth
+
+pub const MAX_JPEG_BYTES: u64 = 12_582_912
+pub const MAX_JPEG_PIXELS: u64 = 12_000_000
+
+pub enum Error {
+    Conflict,
+    Unavailable,
+    InvalidJPEG,
+}
+
+const SCHEMA: str = r#"CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY,
+  state TEXT NOT NULL DEFAULT 'empty' CHECK(state IN ('empty','staging','ready')),
+  digest TEXT,
+  token TEXT UNIQUE,
+  issued_at INTEGER,
+  CHECK ((state = 'empty') = (digest IS NULL)),
+  CHECK (token IS NULL OR issued_at IS NOT NULL)
+);
+CREATE TABLE IF NOT EXISTS drafts (
+  id TEXT PRIMARY KEY REFERENCES sessions(id),
+  slots INTEGER NOT NULL CHECK(slots IN (2,3,4,6)),
+  invite TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL,
+  claimed TEXT CHECK(claimed IN ('phone','pc')),
+  device TEXT,
+  cancelled INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS draft_frames (
+  draft_id TEXT PRIMARY KEY REFERENCES drafts(id),
+  frame_id TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS booth_controls (
+  singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+  welcome INTEGER NOT NULL DEFAULT 1 CHECK(welcome IN (0,1)),
+  interval_seconds INTEGER NOT NULL DEFAULT 5 CHECK(interval_seconds IN (5,15)),
+  trigger_count INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO booth_controls(singleton) VALUES(1);
+CREATE TABLE IF NOT EXISTS capture_settings (
+  singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+  short INTEGER NOT NULL CHECK(short IN (0,1))
+);
+CREATE TABLE IF NOT EXISTS draft_capture (
+  draft_id TEXT PRIMARY KEY REFERENCES drafts(id),
+  total INTEGER NOT NULL,
+  epoch INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS draft_replacements (
+  draft_id TEXT NOT NULL REFERENCES drafts(id),
+  operation TEXT NOT NULL,
+  idx INTEGER NOT NULL,
+  prior BLOB NOT NULL,
+  digest TEXT NOT NULL,
+  PRIMARY KEY(draft_id, operation)
+);
+CREATE TABLE IF NOT EXISTS draft_sources (
+  draft_id TEXT NOT NULL REFERENCES drafts(id),
+  idx INTEGER NOT NULL,
+  jpeg BLOB NOT NULL,
+  PRIMARY KEY(draft_id, idx)
+);
+CREATE TABLE IF NOT EXISTS reissues (
+  session_id TEXT NOT NULL REFERENCES sessions(id),
+  operation TEXT NOT NULL,
+  token_digest TEXT NOT NULL,
+  PRIMARY KEY(session_id,operation)
+);"#
+
+pub fn digest(data: [u8]) -> str {
+    let sum = std.crypto.sha256(data)
+    std.enc.hex_str(sum)
+}
+
+pub fn validate_jpeg(data: [u8]) -> () fails { Error } {
+    if data.len == 0 || data.len > MAX_JPEG_BYTES { fail .InvalidJPEG }
+    let caps = image.Caps { max_pixels: MAX_JPEG_PIXELS, max_chunks: u64.MAX }
+    let header = try { image.inspect(data, caps)? } catch { _ => fail .InvalidJPEG }
+    if header.format != .Jpeg || header.w < 1u32 || header.h < 1u32 { fail .InvalidJPEG }
+    let _ = try { image.decode(data, caps)? } catch { _ => fail .InvalidJPEG }
+}
+
+pub fn store_open(dir: str) -> sqlite.Db needs { std.sys.Fs, std.mem.Arena, sqlite.Sqlite } fails { sqlite.Error, std.sys.IoError, Error } {
+    std.sys.Fs.make_dir_all(dir)?
+    let path = std.path.join(dir, "booth.sqlite")
+    let db = sqlite.Db.open(path)?
+    try {
+        db.exec(SCHEMA)?
+        recover(db, dir)?
+    } catch {
+        e => {
+            sqlite.Db.close(move db)
+            fail e
+        }
+    }
+    db
+}
+
+pub fn new_session(db: sqlite.Db) -> str needs { sqlite.Sqlite, std.sys.Random } fails { sqlite.Error, std.os.Errno } {
+    let raw = std.sys.Random.bytes(16)?
+    let id = std.enc.base32_str(raw.view_of(), .StandardNoPad)
+    let _ = db.execute("INSERT INTO sessions(id) VALUES (?)", [sqlite.Value.Text(id.clone())])?
+    id
+}
+
+pub fn save_photo(db: sqlite.Db, dir: str, id: str, data: [u8]) -> () needs { sqlite.Sqlite, std.sys.Fs } fails { Error, sqlite.Error, std.sys.IoError } {
+    let rows = db.query("SELECT state, digest FROM sessions WHERE id=?", [sqlite.Value.Text(id.clone())])?
+    if rows.len() == 0u64 { fail .Unavailable }
+    let state = match rows[0u64].get(0) { sqlite.Value.Text(text) => text, _ => fail .Unavailable }
+    let current: Option<str> = match rows[0u64].get(1) { sqlite.Value.Text(text) => Option.Some(text), sqlite.Value.Null => Option.None, _ => fail .Unavailable }
+    let next = digest(data)
+    if current is .Some(saved) && saved != next { fail .Conflict }
+    if state == "ready" {
+        let _ = load_file(dir, id, next, ".jpg")?
+        return ()
+    }
+    validate_jpeg(data)?
+    if state == "empty" {
+        let _ = db.execute("UPDATE sessions SET state='staging', digest=? WHERE id=?", [
+            sqlite.Value.Text(next.clone()),
+            sqlite.Value.Text(id.clone()),
+        ])?
+    }
+    write_jpeg(dir, id, data)?
+    let _ = db.execute("UPDATE sessions SET state='ready' WHERE id=?", [sqlite.Value.Text(id.clone())])?
+}
+
+priv fn write_jpeg(dir: str, id: str, data: [u8]) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let part = "$dir/$id.part"
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(part), std.sys.OpenHow.Truncate, 384u32)?
+    let unflushed: Option<std.sys.IoError> = try {
+        std.sys.Fs.write_all(fd, data)?
+        std.sys.Fs.sync(fd, std.os.SyncMode.Stable)?
+        Option.None
+    } catch {
+        e => Option.Some { value: e },
+    }
+    if unflushed is .Some { value: e } {
+        std.sys.close_quiet(move fd)
+        let _ = try remove_part(dir, id)
+        fail e
+    }
+    let unclosed: Option<std.sys.IoError> = try {
+        std.sys.Fs.close(move fd)?
+        Option.None
+    } catch {
+        e => Option.Some { value: e },
+    }
+    if unclosed is .Some { value: e } {
+        let _ = try remove_part(dir, id)
+        fail e
+    }
+    // A failed rename keeps the synced .part for recovery on next open.
+    promote(dir, id)?
+}
+
+priv fn promote(dir: str, id: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.rename("$dir/$id.part", "$dir/$id.jpg")?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
+}
+
+priv fn load_file(dir: str, id: str, saved: str, suffix: str) -> Vec<u8> needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let path = "$dir/$id$suffix"
+    let bytes: std.bytes.Bytes = try {
+        std.sys.Fs.read_regular_bounded(path, MAX_JPEG_BYTES)?
+    } catch {
+        std.sys.IoError { kind, path: failed_path } => match kind {
+            .NotFound | .Invalid => fail .Unavailable,
+            _ => fail std.sys.io(kind, failed_path),
+        },
+    }
+    let data: Vec<u8> = bytes.into_vec()
+    if digest(data.view_of()) != saved { fail .Unavailable }
+    data
+}
+
+priv fn recover_one(dir: str, id: str, saved: str) -> bool needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let have: bool = try {
+        let _ = load_file(dir, id, saved, ".jpg")?
+        true
+    } catch {
+        Error.Unavailable => false,
+        _ => ?,
+    }
+    if have { return true }
+    let part: bool = try {
+        let _ = load_file(dir, id, saved, ".part")?
+        true
+    } catch {
+        Error.Unavailable => false,
+        _ => ?,
+    }
+    if part {
+        promote(dir, id)?
+        return true
+    }
+    false
+}
+
+priv fn remove_part(dir: str, id: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$dir/$id.part"
+    try {
+        std.sys.Fs.remove(path)?
+    } catch {
+        std.sys.IoError { kind, path: failed_path } => if !(kind is .NotFound) {
+            fail std.sys.io(kind, failed_path)
+        }
+    }
+}
+
+priv fn recover(db: sqlite.Db, dir: str) -> () needs { sqlite.Sqlite, std.sys.Fs } fails { sqlite.Error, std.sys.IoError, Error } {
+    let rows = db.query("SELECT id, digest FROM sessions WHERE state='staging'", [])?
+    let staged: Vec<(str, str)> = Vec.new()
+    for row in rows {
+        let id = match row.get(0) { sqlite.Value.Text(text) => text, _ => fail sqlite.Error { code: 1, message: "invalid staging id" } }
+        let saved = match row.get(1) { sqlite.Value.Text(text) => text, _ => fail sqlite.Error { code: 1, message: "invalid staging digest" } }
+        staged.push((id, saved))
+    }
+    for item in move staged {
+        let (id, saved) = item
+        if recover_one(dir, id, saved)? {
+            let _ = db.execute("UPDATE sessions SET state='ready' WHERE id=?", [sqlite.Value.Text(id.clone())])?
+        }
+        remove_part(dir, id)?
+    }
+}

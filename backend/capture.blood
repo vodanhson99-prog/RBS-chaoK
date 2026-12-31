@@ -1,0 +1,80 @@
+/// booth: capture-mode draft resume and atomic source replacement, ported from
+/// `internal/session/capture.go`.
+///
+/// Public API (namespace booth):
+///   pub fn resume_capture(db, id, now_ns) -> (Draft, Vec<i64>)
+///       Reopens an unclaimed capture draft, bumps its write epoch, and returns saved source
+///       indices in ascending order.
+///   pub fn replace_capture_source(db, id, index, epoch, operation, data, now_ns) -> ()
+///       Replaces one source for `operation` at most once (idempotent retry), rotates the
+///       invite on the first application, and refuses once the draft is claimed/recovered.
+namespace booth
+
+pub fn resume_capture(db: sqlite.Db, id: str, now_ns: i64) -> (Draft, Vec<i64>) needs { sqlite.Sqlite, std.mem.Arena } fails { Error, sqlite.Error } {
+    let d = draft_row(db, id, false, now_ns)?
+    if d.claimed != "" || d.recovery_pending() { fail .Conflict }
+    db.exec("BEGIN IMMEDIATE")?
+    let committed = false
+    defer {
+        if !committed { let _ = try db.rollback() }
+    }
+    let _ = db.execute(
+        "INSERT INTO draft_capture(draft_id,total) VALUES (?,?) ON CONFLICT(draft_id) DO UPDATE SET epoch=epoch+1",
+        [sqlite.Value.Text(id.clone()), sqlite.Value.Integer(d.total)],
+    )?
+    let rows = db.query("SELECT idx FROM draft_sources WHERE draft_id=? ORDER BY idx", [sqlite.Value.Text(id.clone())])?
+    let indices: Vec<i64> = Vec.with_capacity(rows.len())
+    for row in rows {
+        indices.push(draft_row_i64(row, 0u64))
+    }
+    db.exec("COMMIT")?
+    committed = true
+    d.epoch = d.epoch + 1i64
+    (d, indices)
+}
+
+pub fn replace_capture_source(db: sqlite.Db, id: str, index: i64, epoch: i64, operation: str, data: [u8], now_ns: i64) -> () needs { sqlite.Sqlite, AwsLc, std.mem.Arena } fails { Error, sqlite.Error } {
+    if operation == "" || operation.len() > 100u64 { fail .Conflict }
+    validate_jpeg(data)?
+    let d = draft_row(db, id, false, now_ns)?
+    if d.epoch == 0i64 || d.epoch != epoch || index < 0i64 || index >= d.total { fail .Conflict }
+    let data_digest = digest(data)
+    let prior = db.query("SELECT idx,digest FROM draft_replacements WHERE draft_id=? AND operation=?", [
+        sqlite.Value.Text(id.clone()),
+        sqlite.Value.Text(operation.clone()),
+    ])?
+    if prior.len() > 0u64 {
+        let previous_index = draft_row_i64(prior[0], 0u64)
+        let previous_digest = draft_row_text(prior[0], 1u64)
+        if index == previous_index && data_digest == previous_digest { return () }
+        fail .Conflict
+    }
+    if d.claimed != "" || d.recovery_pending() { fail .Conflict }
+    db.exec("BEGIN IMMEDIATE")?
+    let committed = false
+    defer {
+        if !committed { let _ = try db.rollback() }
+    }
+    let inserted = db.query(
+        "INSERT INTO draft_replacements(draft_id,operation,idx,prior,digest) SELECT draft_id,?,idx,jpeg,? FROM draft_sources WHERE draft_id=? AND idx=? RETURNING idx",
+        [
+            sqlite.Value.Text(operation.clone()),
+            sqlite.Value.Text(data_digest.clone()),
+            sqlite.Value.Text(id.clone()),
+            sqlite.Value.Integer(index),
+        ],
+    )?
+    if inserted.len() != 1u64 { fail .Conflict }
+    let _ = db.execute("UPDATE draft_sources SET jpeg=? WHERE draft_id=? AND idx=?", [
+        sqlite.Value.Blob(data.to_vec()),
+        sqlite.Value.Text(id.clone()),
+        sqlite.Value.Integer(index),
+    ])?
+    let _ = db.execute("UPDATE drafts SET invite=? WHERE id=?", [
+        sqlite.Value.Text(rand_text()),
+        sqlite.Value.Text(id.clone()),
+    ])?
+    db.exec("COMMIT")?
+    committed = true
+    ()
+}

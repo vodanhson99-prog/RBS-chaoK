@@ -1,0 +1,277 @@
+/// Tests for `crypto.blood` (AWS-LC direct FFI) and `auth.blood` (login/logout/session/role/
+/// cookie validation), preserving Go `httpapp` behavior.
+namespace booth
+
+priv struct AuthTestState {
+    auth: Auth,
+    now_ns: u64,
+}
+
+priv service AuthTestCtrl {
+    fn set_now(ns: u64);
+}
+
+priv fn auth_test_state_new() -> std.sync.Shared<std.sync.Mutex<AuthTestState>> needs { booth.AwsLc } {
+    let state: AuthTestState = AuthTestState {
+        auth: Auth.new("operator-secret-1", "staff-secret-1234", "http://127.0.0.1:8120"),
+        now_ns: 1_000_000_000u64,
+    }
+    std.sync.Shared.new_mutex<AuthTestState>(move state)
+}
+
+priv fn empty_auth_new() -> std.sync.Shared<std.sync.Mutex<Auth>> needs { booth.AwsLc } {
+    let auth: Auth = Auth.new("", "", "http://127.0.0.1:8120")
+    std.sync.Shared.new_mutex<Auth>(move auth)
+}
+
+priv layer AuthTestApp: http.App, AuthTestCtrl needs { booth.AwsLc } {
+    let state: std.sync.Shared<std.sync.Mutex<AuthTestState>> = auth_test_state_new()
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Post, "/api/login", 0u32)?
+        b.add(http.Method.Post, "/api/logout", 1u32)?
+        b.add(http.Method.Get, "/api/operator", 2u32)?
+        b.add(http.Method.Post, "/api/staff/login", 3u32)?
+        b.add(http.Method.Post, "/api/staff/logout", 4u32)?
+        b.add(http.Method.Get, "/api/staff/operator", 5u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) { return res }
+        match req.route_id() {
+            0u32 | 3u32 => std.sync.Shared.with_mutex<AuthTestState, http.Response>(
+                state,
+                |mut st: AuthTestState| -> http.Response {
+                    st.auth.login(req, st.now_ns)
+                },
+            ),
+            1u32 | 4u32 => std.sync.Shared.with_mutex<AuthTestState, http.Response>(
+                state,
+                |mut st: AuthTestState| -> http.Response {
+                    if st.auth.guard(req, st.now_ns) is .Some(res) { return res }
+                    st.auth.logout(req)
+                },
+            ),
+            2u32 | 5u32 => {
+                let now: u64 = std.sync.Shared.with_mutex<AuthTestState, u64>(
+                    state,
+                    |mut st: AuthTestState| -> u64 { st.now_ns },
+                )
+                std.sync.Shared.with_mutex<AuthTestState, http.Response>(
+                    state,
+                    |mut st: AuthTestState| -> http.Response {
+                        if st.auth.guard(req, now) is .Some(res) { return res }
+                        http.Response.no_content()
+                    },
+                )
+            },
+            _ => http.Response.status(404u16),
+        }
+    }
+
+    fn set_now(ns: u64) {
+        std.sync.Shared.with_mutex<AuthTestState, ()>(
+            state,
+            |mut st: AuthTestState| -> () { st.now_ns = ns },
+        )
+    }
+}
+
+/// Separate app with empty configured passwords (Go rejects empty secret even for "").
+priv layer EmptyAuthApp: http.App needs { booth.AwsLc } {
+    let auth: std.sync.Shared<std.sync.Mutex<Auth>> = empty_auth_new()
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Post, "/api/login", 0u32)?
+        b.add(http.Method.Post, "/api/staff/login", 1u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) { return res }
+        std.sync.Shared.with_mutex<Auth, http.Response>(
+            auth,
+            |mut a: Auth| -> http.Response { a.login(req, 1_000_000_000u64) },
+        )
+    }
+}
+
+priv fn response_text(res: http.Response) -> str {
+    match res.body {
+        .Text(s) => s.clone(),
+        .Bytes(_) => "",
+        .Empty => "",
+        .SizedEmpty(_) => "",
+    }
+}
+
+priv fn cookie_pair(set_cookie: str) -> str {
+    let len: u64 = set_cookie.len()
+    let end: u64 = 0u64
+    while end < len {
+        if set_cookie.byte(end) == ';' { break }
+        end += 1u64
+    }
+    set_cookie[0..end].clone()
+}
+
+priv fn call(method: http.Method, target: str, headers: str, body: str) -> http.Response needs { http.App } {
+    http.call(method, target, headers, body)
+}
+
+const JSON_CT: str = "Content-Type: application/json"
+
+test "AWS-LC FFI: SHA256(abc) and Rand.Text-shaped base32 tokens" {
+    provide { booth.AwsLc } {
+        let digest: [u8; 32] = sha256(b"abc")
+        assert std.enc.hex_str(digest) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        let a: str = rand_text()
+        let b: str = rand_text()
+        assert a.len() == 26u64 && b.len() == 26u64
+        assert a != b
+        for i: u64 in 0u64..a.len() {
+            let c: u8 = a.byte(i)
+            assert (c >= 'A' && c <= 'Z') || (c >= '2' && c <= '7')
+        }
+        assert constant_time_eq(digest, sha256(b"abc"))
+        assert !constant_time_eq(digest, sha256(b"abd"))
+    }
+}
+
+test "login decode preserves Go contract: 415/400/401" {
+    provide { AuthTestApp, booth.AwsLc } {
+        let no_ct = call(.Post, "/api/login", "", "{\"password\":\"operator-secret-1\"}")
+        assert no_ct.status == 415u16
+        assert response_text(no_ct) == "Expected JSON\n"
+        assert no_ct.header("content-type") is .Some(v) && v == "text/plain; charset=utf-8"
+        assert no_ct.header("x-content-type-options") is .Some(v) && v == "nosniff"
+
+        let text_ct = call(.Post, "/api/login", "Content-Type: text/plain", "{\"password\":\"operator-secret-1\"}")
+        assert text_ct.status == 415u16
+
+        let bad_json = call(.Post, "/api/login", JSON_CT, "{")
+        assert bad_json.status == 400u16 && response_text(bad_json) == "Invalid JSON\n"
+
+        let unknown = call(.Post, "/api/login", JSON_CT, "{\"password\":\"operator-secret-1\",\"extra\":1}")
+        assert unknown.status == 400u16 && response_text(unknown) == "Invalid JSON\n"
+
+        let wrong_type = call(.Post, "/api/login", JSON_CT, "{\"password\":1}")
+        assert wrong_type.status == 400u16
+
+        let trailing = call(.Post, "/api/login", JSON_CT, "{\"password\":\"operator-secret-1\"}x")
+        assert trailing.status == 400u16
+
+        let huge_body: str = "{\"password\":\""
+        huge_body.push(std.text.repeat("a", 17_000u64))
+        huge_body.push("\"}")
+        let huge = call(.Post, "/api/login", JSON_CT, huge_body)
+        assert huge.status == 400u16 && response_text(huge) == "Invalid JSON\n"
+
+        let missing = call(.Post, "/api/login", JSON_CT, "{}")
+        assert missing.status == 401u16 && response_text(missing) == "Unauthorized\n"
+
+        let wrong = call(.Post, "/api/login", JSON_CT, "{\"password\":\"nope\"}")
+        assert wrong.status == 401u16 && response_text(wrong) == "Unauthorized\n"
+
+        let charset_ok = call(.Post, "/api/login", "Content-Type: application/json; charset=utf-8", "{\"password\":\"nope\"}")
+        assert charset_ok.status == 401u16
+    }
+}
+
+test "empty configured password is always refused" {
+    provide { EmptyAuthApp, booth.AwsLc } {
+        let op = call(.Post, "/api/login", JSON_CT, "{\"password\":\"\"}")
+        assert op.status == 401u16 && response_text(op) == "Unauthorized\n"
+        let staff = call(.Post, "/api/staff/login", JSON_CT, "{\"password\":\"\"}")
+        assert staff.status == 401u16 && response_text(staff) == "Unauthorized\n"
+    }
+}
+
+test "operator/staff login sets exact Go cookies and role-separated sessions" {
+    provide { AuthTestApp, booth.AwsLc } {
+        let res = call(.Post, "/api/login", JSON_CT, "{\"password\":\"operator-secret-1\"}")
+        assert res.status == 200u16
+        assert response_text(res) == "{\"signedIn\":true}\n"
+        assert res.header("content-type") is .Some(v) && v == "application/json"
+        let .Some(sc) = res.header("set-cookie") else { assert false; return }
+        assert sc.starts_with("rbs_booth=")
+        assert sc.ends_with("; Path=/api/; Max-Age=28800; HttpOnly; SameSite=Strict")
+        assert !sc.contains("Secure")
+        let op_cookie: str = cookie_pair(sc)
+
+        let staff = call(.Post, "/api/staff/login", JSON_CT, "{\"password\":\"staff-secret-1234\"}")
+        assert staff.status == 200u16 && response_text(staff) == "{\"signedIn\":true}\n"
+        let .Some(ssc) = staff.header("set-cookie") else { assert false; return }
+        assert ssc.starts_with("rbs_staff=")
+        assert ssc.ends_with("; Path=/api/staff/; Max-Age=28800; HttpOnly; SameSite=Strict")
+        let staff_cookie: str = cookie_pair(ssc)
+
+        let op_hdr: str = "Cookie: $op_cookie"
+        let staff_hdr: str = "Cookie: $staff_cookie"
+
+        let op_ok = call(.Get, "/api/operator", op_hdr, "")
+        assert op_ok.status == 204u16 && response_text(op_ok) == ""
+        let op_cross = call(.Get, "/api/staff/operator", op_hdr, "")
+        assert op_cross.status == 401u16 && response_text(op_cross) == "Unauthorized\n"
+
+        let staff_ok = call(.Get, "/api/staff/operator", staff_hdr, "")
+        assert staff_ok.status == 204u16
+        let staff_cross = call(.Get, "/api/operator", staff_hdr, "")
+        assert staff_cross.status == 401u16
+
+        let bad = call(.Get, "/api/operator", "Cookie: rbs_booth=NOTATOKEN", "")
+        assert bad.status == 401u16
+        let none = call(.Get, "/api/operator", "", "")
+        assert none.status == 401u16 && response_text(none) == "Unauthorized\n"
+
+        // Logout requires a live session, clears the cookie with Max-Age=0, and revokes it.
+        let logout_unauth = call(.Post, "/api/logout", "", "")
+        assert logout_unauth.status == 401u16
+        let out = call(.Post, "/api/logout", op_hdr, "")
+        assert out.status == 204u16 && response_text(out) == ""
+        let .Some(clear) = out.header("set-cookie") else { assert false; return }
+        assert clear == "rbs_booth=; Path=/api/; Max-Age=0; HttpOnly; SameSite=Strict"
+        let after = call(.Get, "/api/operator", op_hdr, "")
+        assert after.status == 401u16
+
+        // Staff logout stays scoped to /api/staff/.
+        let staff_out = call(.Post, "/api/staff/logout", staff_hdr, "")
+        assert staff_out.status == 204u16
+        let staff_after = call(.Get, "/api/staff/operator", staff_hdr, "")
+        assert staff_after.status == 401u16
+        let op_still = call(.Get, "/api/operator", op_hdr, "")
+        assert op_still.status == 401u16
+    }
+}
+
+test "session TTL is 8h and expires strictly at now == expiry; secure cookie for https origin" {
+    provide { AuthTestApp, booth.AwsLc } {
+        AuthTestCtrl.set_now(5_000_000_000u64)
+        let res = call(.Post, "/api/login", JSON_CT, "{\"password\":\"operator-secret-1\"}")
+        assert res.status == 200u16
+        let .Some(sc) = res.header("set-cookie") else { assert false; return }
+        let cookie: str = cookie_pair(sc)
+        let hdr: str = "Cookie: $cookie"
+
+        AuthTestCtrl.set_now(5_000_000_000u64 + SESSION_TTL_NS - 1u64)
+        assert call(.Get, "/api/operator", hdr, "").status == 204u16
+        AuthTestCtrl.set_now(5_000_000_000u64 + SESSION_TTL_NS)
+        assert call(.Get, "/api/operator", hdr, "").status == 401u16
+
+        let https_auth: Auth = provide { booth.AwsLc } { Auth.new("op", "st", "https://booth.example") }
+        let secure: str = https_auth.cookie_header(.Operator, "abc", 28_800i64)
+        assert secure == "rbs_booth=abc; Path=/api/; Max-Age=28800; HttpOnly; Secure; SameSite=Strict"
+        let staff_secure: str = https_auth.cookie_header(.Staff, "abc", -1i64)
+        assert staff_secure == "rbs_staff=abc; Path=/api/staff/; Max-Age=0; HttpOnly; Secure; SameSite=Strict"
+    }
+}
+
+test "role and cookie naming helpers follow Go path prefix rule" {
+    assert role_for_path(b"/api/staff/login") is .Staff
+    assert role_for_path(b"/api/staff/") is .Staff
+    assert role_for_path(b"/api/login") is .Operator
+    assert role_for_path(b"/api/staff") is .Operator
+    assert cookie_name_for(.Staff) == "rbs_staff"
+    assert cookie_name_for(.Operator) == "rbs_booth"
+    assert cookie_path(.Staff) == "/api/staff/"
+    assert cookie_path(.Operator) == "/api/"
+}

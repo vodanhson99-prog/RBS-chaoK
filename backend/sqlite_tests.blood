@@ -1,0 +1,63 @@
+namespace sqlite
+
+test "sqlite adapter configures pragmas, binds values, rolls back, reopens binary blob" {
+    provide { std.sys.Host, std.mem.Arena, Sqlite } {
+        let tmp = std.test.TempDir.with_prefix("sqlite-gate")?
+        defer tmp.close_quiet()
+        let path = tmp.join("gate.db")?
+        let payload: Vec<u8> = [0u8, 1u8, 0u8, 255u8, 0u8, 42u8]
+        {
+            let db = Db.open(path)?
+            defer Db.close(move db)
+
+            let fk = db.query("PRAGMA foreign_keys", [])?
+            assert fk.len() == 1u64
+            assert (match fk[0].get(0) { Value.Integer(v) => v, _ => -1 }) == 1
+            let sync = db.query("PRAGMA synchronous", [])?
+            assert (match sync[0].get(0) { Value.Integer(v) => v, _ => -1 }) == 2
+            let busy = db.query("PRAGMA busy_timeout", [])?
+            assert (match busy[0].get(0) { Value.Integer(v) => v, _ => -1 }) == 5000
+
+            db.exec("CREATE TABLE parent(id INTEGER PRIMARY KEY)")?
+            db.exec("CREATE TABLE child(id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL REFERENCES parent(id), payload BLOB NOT NULL, label TEXT NOT NULL)")?
+
+            let fk_bad = try {
+                db.execute("INSERT INTO child(id, parent_id, payload, label) VALUES(?, ?, ?, ?)", [
+                    Value.Integer(9),
+                    Value.Integer(404),
+                    Value.Blob(payload.clone()),
+                    Value.Text("bad"),
+                ])?
+                false
+            } catch { Error { code, .. } => code == 19 }
+            assert fk_bad
+
+            db.exec("BEGIN")?
+            assert db.execute("INSERT INTO parent(id) VALUES(?)", [Value.Integer(1)])? == 1u64
+            db.rollback()?
+            let after_rollback = db.query("SELECT COUNT(*) FROM parent", [])?
+            assert (match after_rollback[0].get(0) { Value.Integer(v) => v, _ => -1 }) == 0
+
+            assert db.execute("INSERT INTO parent(id) VALUES(?)", [Value.Integer(1)])? == 1u64
+            assert db.execute("INSERT INTO child(id, parent_id, payload, label) VALUES(?, ?, ?, ?)", [
+                Value.Integer(7),
+                Value.Integer(1),
+                Value.Blob(payload.clone()),
+                Value.Text("hello"),
+            ])? == 1u64
+        }
+        {
+            let db = Db.open(path)?
+            defer Db.close(move db)
+            let rows = db.query("SELECT id, payload, label FROM child WHERE id = ?", [Value.Integer(7)])?
+            assert rows.len() == 1u64
+            assert (match rows[0].get(0) { Value.Integer(v) => v, _ => -1 }) == 7
+            let got = match rows[0].get(1) { Value.Blob(blob) => blob, _ => Vec.new() }
+            assert got.len() == payload.len()
+            assert got.view_of() == payload.view_of()
+            assert got[0u64] == 0u8 && got[1u64] == 1u8 && got[2u64] == 0u8
+            assert got[3u64] == 255u8 && got[4u64] == 0u8 && got[5u64] == 42u8
+            assert (match rows[0].get(2) { Value.Text(text) => text, _ => "" }) == "hello"
+        }
+    }
+}

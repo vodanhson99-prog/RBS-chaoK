@@ -1,0 +1,1 @@
+Brand New Day: Svelte web/dist-app built separately from capture. Go backend uses SQLite and local JPEG files. Node 24+ for frontend.

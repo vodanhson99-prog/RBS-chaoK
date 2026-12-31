@@ -1,0 +1,28 @@
+/// Static asset and page responses beneath `-assets`.
+namespace booth
+
+priv fn file_options() -> http.FileOptions {
+    http.FileOptions {
+        index: .Some("index.html"),
+        cache_control: .None,
+        symlinks: .Forbid,
+        dotfiles: .Forbid,
+        redirect_trailing_slash: true,
+        max_buffered_bytes: 16_777_216u64,
+        nosniff: true,
+        sniff_content_type: true,
+    }
+}
+
+/// Serves a named frontend file (`booth.html`, `staff.html`, `pickup.html`) from `assets`.
+pub fn serve_page(assets: str, name: str, req: http.Request) -> http.Response needs { std.sys.Fs } {
+    let raw: str = "/"
+    raw.push(name)
+    http.serve_file(std.path.OsPath.from_str(assets), raw, req, file_options())
+}
+
+/// Serves a URL path (`/guest/...`, `/ops/...`) directly from the asset root.
+pub fn serve_asset(assets: str, req: http.Request) -> http.Response needs { std.sys.Fs } {
+    let path: str = std.bytes.to_str(req.path()) ?? ""
+    http.serve_file(std.path.OsPath.from_str(assets), path, req, file_options())
+}

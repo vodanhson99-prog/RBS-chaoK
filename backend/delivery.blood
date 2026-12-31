@@ -1,0 +1,336 @@
+/// Delivery window, links, and session photo storage over SQLite + the data directory.
+/// Port of internal/session/delivery.go (and the matching Store.Save/load/IsDraft pieces).
+namespace booth
+
+pub const DELIVERY_WINDOW_NS: i64 = 604_800_000_000_000
+pub const DELIVERY_MAX_JPEG_BYTES: u64 = 12_582_912
+
+@derive(std.Eq, std.Show, Copy)
+pub enum DeliveryError {
+    Unavailable,
+    Forbidden,
+    Conflict,
+    InvalidJPEG,
+    TooLarge,
+}
+
+pub struct DeliveryRecord {
+    pub token: str
+    pub expires_at_ns: i64
+}
+
+pub struct DeliveryAsset {
+    pub session_id: str
+    pub jpeg: Vec<u8>
+}
+
+pub struct DeliverySummary {
+    pub id: str
+    pub status: str
+    pub expires_at_ns: Option<i64>
+}
+
+pub fn delivery_valid_after(now_ns: i64) -> i64 {
+    now_ns - DELIVERY_WINDOW_NS
+}
+
+pub fn delivery_digest(data: [u8]) -> str {
+    let h: std.crypto.Sha256 = std.crypto.Sha256.new()
+    h.update(data)
+    let out: [u8; 32] = h.finish()
+    std.enc.hex_32(out)
+}
+
+pub fn delivery_token() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let raw: Vec<u8> = std.sys.Random.bytes(16u64)?
+    if raw.len() != 16u64 { fail std.os.Errno { code: std.os.EIO } }
+    std.enc.base32_str(raw.view_of(), .StandardNoPad)
+}
+
+/// Creates the delivery tables (and the drafts table IsDraft reads) when absent.
+pub fn delivery_ensure_schema(db: sqlite.Db) -> () needs { sqlite.Sqlite } fails { sqlite.Error } {
+    db.execute("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, state TEXT NOT NULL DEFAULT 'empty' CHECK(state IN ('empty','staging','ready')), digest TEXT, token TEXT UNIQUE, issued_at INTEGER, CHECK ((state = 'empty') = (digest IS NULL)), CHECK (token IS NULL OR issued_at IS NOT NULL))", [])?
+    db.execute("CREATE TABLE IF NOT EXISTS drafts (id TEXT PRIMARY KEY REFERENCES sessions(id), slots INTEGER NOT NULL CHECK(slots IN (2,3,4,6)), invite TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, claimed TEXT CHECK(claimed IN ('phone','pc')), device TEXT, cancelled INTEGER NOT NULL DEFAULT 0)", [])?
+    let _ = db.execute("CREATE TABLE IF NOT EXISTS reissues (session_id TEXT NOT NULL REFERENCES sessions(id), operation TEXT NOT NULL, token_digest TEXT NOT NULL, PRIMARY KEY(session_id,operation))", [])?
+}
+
+pub fn delivery_new_session(db: sqlite.Db) -> str needs { std.sys.Random, sqlite.Sqlite } fails { sqlite.Error, std.os.Errno } {
+    let id: str = delivery_token()?
+    db.execute("INSERT INTO sessions(id) VALUES (?)", [sqlite.Value.Text(id.clone())])?
+    id
+}
+
+pub fn delivery_is_draft(db: sqlite.Db, id: str) -> bool needs { sqlite.Sqlite } fails { sqlite.Error } {
+    let rows = db.query("SELECT count(*) FROM drafts WHERE id=?", [sqlite.Value.Text(id.clone())])?
+    if rows.len() == 0u64 { return false }
+    match rows[0].get(0u64) {
+        sqlite.Value.Integer(v) => v != 0,
+        _ => false,
+    }
+}
+
+priv fn delivery_row_text(row: sqlite.Row, i: u64) -> str {
+    match row.get(i) {
+        sqlite.Value.Text(v) => v,
+        _ => "",
+    }
+}
+
+priv fn delivery_row_text_opt(row: sqlite.Row, i: u64) -> Option<str> {
+    match row.get(i) {
+        sqlite.Value.Text(v) => .Some(v),
+        _ => .None,
+    }
+}
+
+priv fn delivery_row_i64(row: sqlite.Row, i: u64) -> Option<i64> {
+    match row.get(i) {
+        sqlite.Value.Integer(v) => .Some(v),
+        _ => .None,
+    }
+}
+
+pub fn delivery_load(dir: str, id: str, digest: str) -> DeliveryAsset needs { std.sys.Fs } fails { DeliveryError, std.sys.IoError } {
+    let path: str = std.path.join(dir, "${id}.jpg")
+    let data: Vec<u8> = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { kind, .. } => if kind is std.sys.IoKind.NotFound {
+            fail DeliveryError.Unavailable
+        } else {
+            fail std.sys.IoError { kind, path: path.clone() }
+        },
+    }
+    if data.len() > DELIVERY_MAX_JPEG_BYTES || delivery_digest(data.view_of()) != digest {
+        fail DeliveryError.Unavailable
+    }
+    DeliveryAsset { session_id: id.clone(), jpeg: data }
+}
+
+pub fn delivery_resolve(db: sqlite.Db, dir: str, token: str, now_ns: i64) -> DeliveryAsset needs { std.sys.Fs, sqlite.Sqlite } fails { DeliveryError, sqlite.Error, std.sys.IoError } {
+    let rows = db.query("SELECT id,digest FROM sessions WHERE token=? AND state='ready' AND issued_at>?", [
+        sqlite.Value.Text(token.clone()),
+        sqlite.Value.Integer(delivery_valid_after(now_ns)),
+    ])?
+    if rows.len() == 0u64 { fail DeliveryError.Unavailable }
+    let id: str = delivery_row_text(rows[0], 0u64)
+    let digest: str = delivery_row_text(rows[0], 1u64)
+    delivery_load(dir, id, digest)?
+}
+
+pub fn delivery_pickup_expiry(db: sqlite.Db, token: str, now_ns: i64) -> i64 needs { sqlite.Sqlite } fails { DeliveryError, sqlite.Error } {
+    let rows = db.query("SELECT issued_at FROM sessions WHERE token=? AND state='ready' AND issued_at>?", [
+        sqlite.Value.Text(token.clone()),
+        sqlite.Value.Integer(delivery_valid_after(now_ns)),
+    ])?
+    if rows.len() == 0u64 { fail DeliveryError.Unavailable }
+    let issued: Option<i64> = delivery_row_i64(rows[0], 0u64)
+    match issued {
+        .Some(v) => v + DELIVERY_WINDOW_NS,
+        .None => fail DeliveryError.Unavailable,
+    }
+}
+
+pub fn delivery_sessions(db: sqlite.Db, now_ns: i64) -> Vec<DeliverySummary> needs { sqlite.Sqlite } fails { sqlite.Error } {
+    let rows = db.query("SELECT id, COALESCE(token,''),issued_at FROM sessions WHERE state='ready' AND (issued_at IS NULL OR issued_at>?) ORDER BY issued_at DESC, rowid DESC", [
+        sqlite.Value.Integer(delivery_valid_after(now_ns)),
+    ])?
+    let out: Vec<DeliverySummary> = Vec.with_capacity(rows.len())
+    for row in move rows {
+        let id: str = delivery_row_text(row, 0u64)
+        let token: str = delivery_row_text(row, 1u64)
+        let issued: Option<i64> = delivery_row_i64(row, 2u64)
+        let summary: DeliverySummary = match issued {
+            .Some(v) => DeliverySummary {
+                id,
+                status: if token == "" { "revoked" } else { "active" },
+                expires_at_ns: .Some(v + DELIVERY_WINDOW_NS),
+            },
+            .None => DeliverySummary {
+                id,
+                status: "unissued",
+                expires_at_ns: .None,
+            },
+        }
+        out.push(move summary)
+    }
+    out
+}
+
+pub fn delivery_save(db: sqlite.Db, dir: str, id: str, move data: Vec<u8>, _now_ns: i64) -> DeliveryAsset needs { std.sys.Fs, sqlite.Sqlite } fails { DeliveryError, sqlite.Error, std.sys.IoError } {
+    let rows = db.query("SELECT state,digest FROM sessions WHERE id=?", [sqlite.Value.Text(id.clone())])?
+    if rows.len() == 0u64 { fail DeliveryError.Unavailable }
+    let state: str = delivery_row_text(rows[0], 0u64)
+    let digest: Option<str> = delivery_row_text_opt(rows[0], 1u64)
+    let next: str = delivery_digest(data.view_of())
+    match digest {
+        .Some(prev) => if prev != next { fail DeliveryError.Conflict },
+        .None => (),
+    }
+    if state == "ready" {
+        return delivery_load(dir, id, next)?
+    }
+    if !delivery_validate_jpeg(data.view_of()) {
+        fail DeliveryError.InvalidJPEG
+    }
+    if state == "empty" {
+        db.execute("UPDATE sessions SET state='staging',digest=? WHERE id=?", [
+            sqlite.Value.Text(next.clone()),
+            sqlite.Value.Text(id.clone()),
+        ])?
+    }
+    let path: str = std.path.join(dir, "${id}.jpg")
+    std.sys.Fs.write_atomic(path, data.view_of())?
+    db.execute("UPDATE sessions SET state='ready' WHERE id=?", [sqlite.Value.Text(id.clone())])?
+    DeliveryAsset { session_id: id.clone(), jpeg: data }
+}
+
+pub fn delivery_issue(db: sqlite.Db, dir: str, id: str, now_ns: i64) -> DeliveryRecord needs { std.sys.Fs, std.sys.Random, sqlite.Sqlite } fails { DeliveryError, sqlite.Error, std.sys.IoError, std.os.Errno } {
+    delivery_issue_impl(db, dir, id, "", now_ns)?
+}
+
+pub fn delivery_reissue(db: sqlite.Db, dir: str, id: str, operation: str, now_ns: i64) -> DeliveryRecord needs { std.sys.Fs, std.sys.Random, sqlite.Sqlite } fails { DeliveryError, sqlite.Error, std.sys.IoError, std.os.Errno } {
+    if operation == "" || operation.len() > 128u64 {
+        fail DeliveryError.Conflict
+    }
+    delivery_issue_impl(db, dir, id, operation, now_ns)?
+}
+
+priv fn delivery_rollback_quiet(db: sqlite.Db) needs { sqlite.Sqlite } {
+    let _ = try {
+        db.execute("ROLLBACK", [])?
+    } catch {
+        _ => 0u64,
+    }
+}
+
+priv fn delivery_issue_impl(db: sqlite.Db, dir: str, id: str, operation: str, now_ns: i64) -> DeliveryRecord needs { std.sys.Fs, std.sys.Random, sqlite.Sqlite } fails { DeliveryError, sqlite.Error, std.sys.IoError, std.os.Errno } {
+    db.execute("BEGIN", [])?
+    let out: DeliveryRecord = try {
+        let record: DeliveryRecord = delivery_issue_body(db, dir, id, operation, now_ns)?
+        db.execute("COMMIT", [])?
+        record
+    } catch {
+        e => {
+            delivery_rollback_quiet(db)
+            fail e
+        },
+    }
+    out
+}
+
+priv fn delivery_issue_body(db: sqlite.Db, dir: str, id: str, operation: str, now_ns: i64) -> DeliveryRecord needs { std.sys.Fs, std.sys.Random, sqlite.Sqlite } fails { DeliveryError, sqlite.Error, std.sys.IoError, std.os.Errno } {
+    let rows = db.query("SELECT token,issued_at,digest FROM sessions WHERE id=? AND state='ready'", [sqlite.Value.Text(id.clone())])?
+    if rows.len() == 0u64 { fail DeliveryError.Unavailable }
+    let token: str = delivery_row_text(rows[0], 0u64)
+    let token_valid: bool = delivery_row_text_opt(rows[0], 0u64) is .Some(_)
+    let issued: Option<i64> = delivery_row_i64(rows[0], 1u64)
+    let digest: str = delivery_row_text_opt(rows[0], 2u64) ?? ""
+    let has_issued: bool = issued is .Some(_)
+    let first: i64 = match issued {
+        .Some(v) => v,
+        .None => now_ns,
+    }
+    if has_issued {
+        if !(now_ns < first + DELIVERY_WINDOW_NS) || (!token_valid && operation == "") {
+            fail DeliveryError.Unavailable
+        }
+    }
+    let _asset: DeliveryAsset = delivery_load(dir, id, digest)?
+    if operation != "" {
+        let prev_rows = db.query("SELECT token_digest FROM reissues WHERE session_id=? AND operation=?", [
+            sqlite.Value.Text(id.clone()),
+            sqlite.Value.Text(operation.clone()),
+        ])?
+        if prev_rows.len() > 0u64 {
+            let previous: str = delivery_row_text(prev_rows[0], 0u64)
+            let token_bytes: [u8] = token
+            if !token_valid || previous != delivery_digest(token_bytes) {
+                fail DeliveryError.Conflict
+            }
+            return DeliveryRecord { token: token.clone(), expires_at_ns: first + DELIVERY_WINDOW_NS }
+        }
+    }
+    if operation != "" || !has_issued {
+        let fresh: str = delivery_token()?
+        token = fresh.clone()
+        token_valid = true
+        db.execute("UPDATE sessions SET token=?,issued_at=? WHERE id=?", [
+            sqlite.Value.Text(fresh.clone()),
+            sqlite.Value.Integer(first),
+            sqlite.Value.Text(id.clone()),
+        ])?
+        if operation != "" {
+            let fresh_bytes: [u8] = fresh
+            let token_digest: str = delivery_digest(fresh_bytes)
+            db.execute("INSERT INTO reissues(session_id,operation,token_digest) VALUES (?,?,?)", [
+                sqlite.Value.Text(id.clone()),
+                sqlite.Value.Text(operation.clone()),
+                sqlite.Value.Text(token_digest),
+            ])?
+        }
+    }
+    let _unused: bool = token_valid
+    DeliveryRecord { token, expires_at_ns: first + DELIVERY_WINDOW_NS }
+}
+
+pub fn delivery_revoke(db: sqlite.Db, id: str) -> () needs { sqlite.Sqlite } fails { DeliveryError, sqlite.Error } {
+    let n: u64 = db.execute("UPDATE sessions SET token=NULL WHERE id=? AND issued_at IS NOT NULL", [sqlite.Value.Text(id.clone())])?
+    if n != 1u64 { fail DeliveryError.Unavailable }
+}
+
+/// Structural JPEG validation matching Store.ValidateJPEG's limits: non-empty SOI/SOF/SOS/EOI,
+/// dimensions >= 1, and width * height <= 12,000,000.
+pub fn delivery_validate_jpeg(data: [u8]) -> bool {
+    let n: u64 = data.len()
+    if n < 4u64 || data[0] != 0xFFu8 || data[1] != 0xD8u8 { return false }
+    let saw_sof: bool = false
+    let saw_sos: bool = false
+    let scanned_valid: bool = false
+    let i: u64 = 2u64
+    while i < n {
+        if data[i] != 0xFFu8 {
+            if saw_sos {
+                i += 1u64
+                continue
+            }
+            return false
+        }
+        while i < n && data[i] == 0xFFu8 { i += 1u64 }
+        if i >= n { return false }
+        let marker: u8 = data[i]
+        i += 1u64
+        if marker == 0xD9u8 {
+            return saw_sof && saw_sos && scanned_valid
+        }
+        if saw_sos {
+            if marker == 0x00u8 { continue }
+            if marker >= 0xD0u8 && marker <= 0xD7u8 { continue }
+            saw_sos = false
+        }
+        if marker == 0xD8u8 || marker == 0x01u8 || (marker >= 0xD0u8 && marker <= 0xD7u8) { continue }
+        if i + 2u64 > n { return false }
+        let seg_len: u64 = (data[i].to_u64() << 8u64) | data[i + 1u64].to_u64()
+        if seg_len < 2u64 || i + seg_len > n { return false }
+        let is_sof: bool = marker == 0xC0u8 || marker == 0xC1u8 || marker == 0xC2u8 || marker == 0xC3u8
+            || marker == 0xC5u8 || marker == 0xC6u8 || marker == 0xC7u8
+            || marker == 0xC9u8 || marker == 0xCAu8 || marker == 0xCBu8
+            || marker == 0xCDu8 || marker == 0xCEu8 || marker == 0xCFu8
+        if is_sof {
+            if seg_len < 8u64 { return false }
+            let height: u64 = (data[i + 3u64].to_u64() << 8u64) | data[i + 4u64].to_u64()
+            let width: u64 = (data[i + 5u64].to_u64() << 8u64) | data[i + 6u64].to_u64()
+            let components: u64 = data[i + 7u64].to_u64()
+            if width < 1u64 || height < 1u64 || width * height > 12_000_000u64 || components < 1u64 {
+                return false
+            }
+            saw_sof = true
+            scanned_valid = true
+        }
+        if marker == 0xDAu8 && saw_sof {
+            saw_sos = true
+        }
+        i += seg_len
+    }
+    false
+}

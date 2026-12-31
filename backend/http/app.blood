@@ -1,0 +1,401 @@
+/// Unified application layer: routes, listener/origin policy, auth gate, static assets and
+/// dispatch into the delivery/draft/print business handlers.
+namespace booth
+
+pub struct AppState {
+    pub db: sqlite.Db,
+    pub auth: Auth,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ReadyReply {
+    phone_local: bool,
+    print_accepting: bool,
+    short_capture: bool,
+    @std.Json(rename: "welcomeEnabled") welcome_enabled: bool,
+    @std.Json(rename: "captureInterval") capture_interval: i64,
+    @std.Json(rename: "captureTrigger") capture_trigger: i64,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct PickupInfoReply {
+    expires_at: str,
+    print_accepting: bool,
+    print_available: bool,
+    reference: str,
+}
+
+priv const R_ROOT: u32 = 0u32
+priv const R_BOOTH: u32 = 1u32
+priv const R_STAFF: u32 = 2u32
+priv const R_OPS_REDIRECT: u32 = 3u32
+priv const R_OPS: u32 = 4u32
+priv const R_LOGIN_OPERATOR: u32 = 5u32
+priv const R_LOGIN_STAFF: u32 = 6u32
+priv const R_LOGOUT_OPERATOR: u32 = 7u32
+priv const R_LOGOUT_STAFF: u32 = 8u32
+priv const R_OPERATOR: u32 = 9u32
+priv const R_STAFF_OPERATOR: u32 = 10u32
+priv const R_READY: u32 = 11u32
+priv const R_NEW_DRAFT: u32 = 12u32
+priv const R_RESUME_CAPTURE: u32 = 13u32
+priv const R_CAPTURE_SETTINGS_GET: u32 = 14u32
+priv const R_CAPTURE_SETTINGS_PUT: u32 = 15u32
+priv const R_DRAFT_INFO: u32 = 16u32
+priv const R_DRAFT_SOURCE_GET: u32 = 17u32
+priv const R_DRAFT_SOURCE_PUT: u32 = 18u32
+priv const R_DRAFT_INVITE: u32 = 19u32
+priv const R_DRAFT_CLAIM: u32 = 20u32
+priv const R_DRAFT_CANCEL: u32 = 21u32
+priv const R_DRAFT_CLOSE: u32 = 22u32
+priv const R_DRAFT_RESUME: u32 = 23u32
+priv const R_DRAFT_FINAL: u32 = 24u32
+priv const R_DRAFT_DOWNLOAD: u32 = 25u32
+priv const R_DRAFT_PRINT_POST: u32 = 26u32
+priv const R_DRAFT_PRINT_GET: u32 = 27u32
+priv const R_NEW_SESSION: u32 = 28u32
+priv const R_SAVE_PHOTO: u32 = 29u32
+priv const R_ISSUE: u32 = 30u32
+priv const R_RECOVER_DRAFT: u32 = 31u32
+priv const R_STAFF_SESSIONS: u32 = 32u32
+priv const R_REVOKE: u32 = 33u32
+priv const R_REISSUE: u32 = 34u32
+priv const R_PRINT_SETTINGS_GET: u32 = 35u32
+priv const R_PRINT_SETTINGS_PUT: u32 = 36u32
+priv const R_PRINT_DELIVER: u32 = 37u32
+priv const R_PRINT_LIST: u32 = 38u32
+priv const R_PRINT_DOWNLOAD: u32 = 39u32
+priv const R_PRINT_PREVIEW: u32 = 40u32
+priv const R_PRINT_DISCARD: u32 = 41u32
+priv const R_PRINT_PAYMENT: u32 = 42u32
+priv const R_GUEST_REDIRECT: u32 = 50u32
+priv const R_GUEST_ASSET: u32 = 51u32
+priv const R_EDIT_PAGE: u32 = 52u32
+priv const R_EDIT_INFO: u32 = 53u32
+priv const R_EDIT_SOURCE: u32 = 54u32
+priv const R_EDIT_CLAIM: u32 = 55u32
+priv const R_EDIT_FINAL: u32 = 56u32
+priv const R_EDIT_RESUME: u32 = 57u32
+priv const R_PICKUP_PAGE: u32 = 58u32
+priv const R_PICKUP_IMAGE: u32 = 59u32
+priv const R_PICKUP_DOWNLOAD: u32 = 60u32
+priv const R_PICKUP_INFO: u32 = 61u32
+priv const R_SESSION_PRINT_GET: u32 = 62u32
+priv const R_SESSION_PRINT_POST: u32 = 63u32
+priv const R_EDIT_AVAILABILITY: u32 = 64u32
+priv const R_PRINT_QR: u32 = 65u32
+
+pub fn not_found_response() -> http.Response {
+    http_error(404u16, "404 page not found")
+}
+
+priv fn normalize_unmatched(move res: http.Response) -> http.Response {
+    if res.status == 404u16 {
+        not_found_response()
+    } else {
+        res
+            .with_header("Content-Type", "text/plain; charset=utf-8")
+            .with_header("X-Content-Type-Options", "nosniff")
+    }
+}
+
+priv fn redirect_status(location: str, status: u16) -> http.Response {
+    http.Response.text(status, "")
+        .with_header("Content-Type", "text/html; charset=utf-8")
+        .with_header("Location", location)
+}
+
+priv fn host_of_origin(origin: str) -> str {
+    let sep: u64 = std.text.find_byte_in(origin, 0u64, origin.len, 58u8)
+    let _ = sep
+    let found: Option<u64> = std.text.find_sub_in(origin, 0u64, origin.len, "://")
+    match found {
+        .Some(i) => origin[i + 3u64..origin.len].clone(),
+        .None => "",
+    }
+}
+
+priv fn public_host(public_origin: str) -> str {
+    let authority: str = host_of_origin(public_origin)
+    if authority.len() == 0u64 { return "" }
+    if authority.byte(0) == '[' {
+        let close: u64 = match std.text.find_sub_in(authority, 0u64, authority.len, "]") {
+            .Some(i) => i,
+            .None => return "",
+        }
+        return authority[1..close].clone()
+    }
+    let colon: u64 = std.text.find_byte_in(authority, 0u64, authority.len, 58u8)
+    if colon < authority.len { authority[0..colon].clone() } else { authority }
+}
+
+priv fn ipv4_loopback(host: str) -> bool {
+    let parts: Vec<str> = host.split(".")
+    if parts.len() != 4u64 { return false }
+    let first: u64 = try { std.num.parse_u64(parts[0])? } catch { _ => return false }
+    if first != 127u64 { return false }
+    for i in 1..4u64 {
+        let v: u64 = try { std.num.parse_u64(parts[i])? } catch { _ => return false }
+        if v > 255u64 { return false }
+    }
+    true
+}
+
+priv fn phone_is_local(public_origin: str) -> bool {
+    let host: str = public_host(public_origin)
+    if host == "localhost" { return true }
+    if host == "::1" { return true }
+    ipv4_loopback(host)
+}
+
+priv fn format_time(ns: i64) -> str {
+    std.time.format_rfc3339(std.time.Timestamp { ns })
+}
+
+priv fn ready_response(db: sqlite.Db, public_origin: str, receive_only: bool) -> http.Response
+    needs { sqlite.Sqlite } {
+    try {
+        let accepting: bool = if receive_only { false } else { print_accepting(db)? }
+        let short: bool = short_capture(db)?
+        let controls: BoothControls = booth_controls(db)?
+        reply_json<ReadyReply>(200u16, ReadyReply {
+            phone_local: phone_is_local(public_origin),
+            print_accepting: accepting,
+            short_capture: short,
+            welcome_enabled: controls.welcome,
+            capture_interval: controls.interval_seconds,
+            capture_trigger: controls.trigger_count,
+        })
+    } catch {
+        _ => fail_internal(),
+    }
+}
+
+priv fn staff_print_qr(auth: Auth, req: http.Request, now: u64, db: sqlite.Db, public_origin: str) -> http.Response
+    needs { sqlite.Sqlite, qr.Qr, std.Unsafe } {
+    if !(role_for_path(req.path()) is Role.Staff) || !Auth.authorized(auth, req, now) { return unauthorized() }
+    try {
+        let rows = db.query("SELECT s.token FROM print_requests p JOIN sessions s ON s.id=p.session_id WHERE p.id=? AND p.status='approved' AND s.state='ready' AND s.token IS NOT NULL AND s.issued_at>?", [sqlite.Value.Text(req.param(0) ?? ""), sqlite.Value.Integer(delivery_valid_after(now.to_i64()))])?
+        if rows.len() == 0u64 { return not_found_response() }
+        let token: str = match rows[0].get(0u64) {
+            sqlite.Value.Text(value) => value,
+            _ => return not_found_response(),
+        }
+        let png = qr.encode_png("${public_origin}/p/${token}")?
+        http.Response { status: 200u16, content_type: "image/png", headers: "", body: http.Body.Bytes(png.view_of().to_vec()) }
+    } catch { _ => fail_internal() }
+}
+
+priv fn pickup_info_response(db: sqlite.Db, dir: str, token: str, receive_only: bool) -> http.Response
+    needs { sqlite.Sqlite, std.sys.Fs, std.sys.Clock } {
+    let now_ns: i64 = std.sys.Clock.wall().ns
+    try {
+        let asset: DeliveryAsset = delivery_resolve(db, dir, token, now_ns)?
+        let expires: i64 = delivery_pickup_expiry(db, token, now_ns)?
+        let available: bool = !receive_only
+        let accepting: bool = if available { print_accepting(db)? } else { false }
+        let n: u64 = if asset.session_id.len() > 8u64 { 8u64 } else { asset.session_id.len() }
+        let reference: str = asset.session_id[0..n].clone()
+        reply_json<PickupInfoReply>(200u16, PickupInfoReply {
+            expires_at: format_time(expires),
+            print_accepting: accepting,
+            print_available: available,
+            reference,
+        })
+    } catch {
+        DeliveryError.Unavailable | PrintError.Unavailable => fail_unavailable(),
+        _ => fail_internal(),
+    }
+}
+
+priv fn pickup_image_response(db: sqlite.Db, dir: str, token: str, download: bool) -> http.Response
+    needs { sqlite.Sqlite, std.sys.Fs, std.sys.Clock } {
+    let now_ns: i64 = std.sys.Clock.wall().ns
+    try {
+        let asset: DeliveryAsset = delivery_resolve(db, dir, token, now_ns)?
+        let res: http.Response = jpeg_response(move asset.jpeg)
+        if download {
+            res.with_header("Content-Disposition", "attachment; filename=\"RBS-photobooth.jpg\"")
+        } else {
+            res
+        }
+    } catch {
+        DeliveryError.Unavailable => fail_unavailable(),
+        _ => fail_internal(),
+    }
+}
+
+priv fn edit_availability_response(db: sqlite.Db, invite: str) -> http.Response
+    needs { sqlite.Sqlite, std.sys.Fs, std.sys.Clock } {
+    let now_ns: i64 = std.sys.Clock.wall().ns
+    try {
+        let _d: Draft = draft(db, invite, true, "", now_ns)?
+        http.Response.no_content()
+    } catch {
+        DraftError.Forbidden | DraftError.Claimed { .. } => http.Response.no_content(),
+        Error.Unavailable => fail_unavailable(),
+        _ => fail_internal(),
+    }
+}
+
+pub layer App(
+    state: std.sync.Shared<std.sync.Mutex<AppState>>,
+    data_dir: str,
+    public_origin: str,
+    operator_origin: str,
+    receive_only: bool,
+): http.App needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sqlite.Sqlite, AwsLc, qr.Qr, std.Unsafe } {
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+            b.add(http.Method.Get, "/api/edit/{invite}", R_EDIT_INFO)?
+            b.add(http.Method.Get, "/api/edit/{invite}/availability", R_EDIT_AVAILABILITY)?
+            b.add(http.Method.Get, "/api/edit/{invite}/sources/{index}", R_EDIT_SOURCE)?
+            b.add(http.Method.Post, "/api/edit/{invite}/claim", R_EDIT_CLAIM)?
+            b.add(http.Method.Put, "/api/edit/{invite}/final", R_EDIT_FINAL)?
+            b.add(http.Method.Post, "/api/edit/{invite}/resume-final", R_EDIT_RESUME)?
+            b.add(http.Method.Get, "/p/{token}/image", R_PICKUP_IMAGE)?
+            b.add(http.Method.Get, "/p/{token}/download", R_PICKUP_DOWNLOAD)?
+            b.add(http.Method.Get, "/api/pickup/{token}", R_PICKUP_INFO)?
+            if !receive_only {
+                b.add(http.Method.Get, "/api/sessions/{token}/print-requests", R_SESSION_PRINT_GET)?
+                b.add(http.Method.Post, "/api/sessions/{token}/print-requests", R_SESSION_PRINT_POST)?
+            }
+        if !receive_only {
+            b.add(http.Method.Post, "/api/login", R_LOGIN_OPERATOR)?
+            b.add(http.Method.Post, "/api/logout", R_LOGOUT_OPERATOR)?
+            b.add(http.Method.Get, "/api/operator", R_OPERATOR)?
+            b.add(http.Method.Post, "/api/staff/login", R_LOGIN_STAFF)?
+            b.add(http.Method.Post, "/api/staff/logout", R_LOGOUT_STAFF)?
+            b.add(http.Method.Get, "/api/staff/operator", R_STAFF_OPERATOR)?
+            b.add(http.Method.Get, "/api/booth/ready", R_READY)?
+            b.add(http.Method.Post, "/api/booth/drafts", R_NEW_DRAFT)?
+            b.add(http.Method.Post, "/api/booth/drafts/{id}/resume-capture", R_RESUME_CAPTURE)?
+            b.add(http.Method.Get, "/api/staff/capture-settings", R_CAPTURE_SETTINGS_GET)?
+            b.add(http.Method.Put, "/api/staff/capture-settings", R_CAPTURE_SETTINGS_PUT)?
+            b.add(http.Method.Get, "/api/booth/drafts/{id}", R_DRAFT_INFO)?
+            b.add(http.Method.Get, "/api/booth/drafts/{id}/sources/{index}", R_DRAFT_SOURCE_GET)?
+            b.add(http.Method.Put, "/api/booth/drafts/{id}/sources/{index}", R_DRAFT_SOURCE_PUT)?
+            b.add(http.Method.Post, "/api/booth/drafts/{id}/invite", R_DRAFT_INVITE)?
+            b.add(http.Method.Post, "/api/booth/drafts/{id}/claim", R_DRAFT_CLAIM)?
+            b.add(http.Method.Post, "/api/booth/drafts/{id}/cancel", R_DRAFT_CANCEL)?
+            b.add(http.Method.Post, "/api/booth/drafts/{id}/close", R_DRAFT_CLOSE)?
+            b.add(http.Method.Post, "/api/booth/drafts/{id}/resume-final", R_DRAFT_RESUME)?
+            b.add(http.Method.Put, "/api/booth/drafts/{id}/final", R_DRAFT_FINAL)?
+            b.add(http.Method.Get, "/api/booth/drafts/{id}/download", R_DRAFT_DOWNLOAD)?
+            b.add(http.Method.Post, "/api/booth/drafts/{id}/print-requests", R_DRAFT_PRINT_POST)?
+            b.add(http.Method.Get, "/api/booth/drafts/{id}/print-requests", R_DRAFT_PRINT_GET)?
+            b.add(http.Method.Post, "/api/booth/sessions", R_NEW_SESSION)?
+            b.add(http.Method.Put, "/api/booth/sessions/{id}/photo", R_SAVE_PHOTO)?
+            b.add(http.Method.Post, "/api/booth/sessions/{id}/issue", R_ISSUE)?
+            b.add(http.Method.Post, "/api/staff/drafts/recover", R_RECOVER_DRAFT)?
+            b.add(http.Method.Get, "/api/staff/sessions", R_STAFF_SESSIONS)?
+            b.add(http.Method.Post, "/api/staff/sessions/{id}/revoke", R_REVOKE)?
+            b.add(http.Method.Post, "/api/staff/sessions/{id}/reissue", R_REISSUE)?
+            if !receive_only {
+                b.add(http.Method.Get, "/api/staff/print-settings", R_PRINT_SETTINGS_GET)?
+                b.add(http.Method.Put, "/api/staff/print-settings", R_PRINT_SETTINGS_PUT)?
+                b.add(http.Method.Post, "/api/staff/print-requests/{id}/deliver", R_PRINT_DELIVER)?
+                b.add(http.Method.Get, "/api/staff/print-requests", R_PRINT_LIST)?
+                b.add(http.Method.Get, "/api/staff/print-requests/{id}/download", R_PRINT_DOWNLOAD)?
+                b.add(http.Method.Get, "/api/staff/print-requests/{id}/qr", R_PRINT_QR)?
+                b.add(http.Method.Get, "/api/staff/print-requests/{id}/preview", R_PRINT_PREVIEW)?
+                b.add(http.Method.Post, "/api/staff/print-requests/{id}/discard", R_PRINT_DISCARD)?
+                b.add(http.Method.Post, "/api/staff/print-payments", R_PRINT_PAYMENT)?
+            }
+        }
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        provide { std.mem.Arena } {
+            handle_request(mut req, state, data_dir, public_origin, operator_origin, receive_only)
+        }
+    }
+}
+
+priv fn handle_request(mut req: http.Request, state: std.sync.Shared<std.sync.Mutex<AppState>>, data_dir: str, public_origin: str, operator_origin: str, receive_only: bool) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sqlite.Sqlite, AwsLc, qr.Qr, std.Unsafe, std.mem.Arena } {
+        let rid = req.route_id
+        let guest: bool = rid >= R_EDIT_INFO && rid <= R_EDIT_AVAILABILITY
+        let result: http.Response = if guest {
+            let write_bad: bool = is_write(req.method()) && (req.header("origin") ?? "") != public_origin
+            if write_bad {
+                http_error(403u16, "Forbidden")
+            } else if http.unmatched_response(req) is .Some(answer) {
+                normalize_unmatched(answer)
+            } else {
+                dispatch_guest(mut req, rid, state, data_dir, public_origin, receive_only)
+            }
+        } else {
+            let expected_host: str = host_of_origin(operator_origin)
+            let host_bad: bool = (req.header("host") ?? "") != expected_host
+            let write_bad: bool = is_write(req.method()) && (req.header("origin") ?? "") != operator_origin
+            if host_bad {
+                http_error(421u16, "Wrong host")
+            } else if write_bad {
+                http_error(403u16, "Forbidden")
+            } else if http.unmatched_response(req) is .Some(answer) {
+                normalize_unmatched(answer)
+            } else {
+                dispatch_operator(mut req, rid, state, data_dir, public_origin, receive_only)
+            }
+        }
+        with_privacy_headers(result)
+    }
+
+priv fn dispatch_operator(mut req: http.Request, rid: u32, state: std.sync.Shared<std.sync.Mutex<AppState>>, data_dir: str, public_origin: str, receive_only: bool) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sqlite.Sqlite, AwsLc, qr.Qr, std.Unsafe, std.mem.Arena } {
+        let result: http.Response = std.sync.Shared.with_mutex<AppState, http.Response>(
+            state,
+            |mut st: AppState| -> http.Response {
+                let now: u64 = std.sys.Clock.wall().ns.to_u64()
+                let needs_auth: bool = !(rid is R_LOGIN_OPERATOR | R_LOGIN_STAFF)
+                let guarded: Option<http.Response> = if needs_auth {
+                    st.auth.guard(req, now)
+                } else {
+                    .None
+                }
+                match guarded {
+                    .Some(answer) => answer,
+                    .None => match rid {
+                        R_LOGIN_OPERATOR | R_LOGIN_STAFF => st.auth.login(req, now),
+                        R_LOGOUT_OPERATOR | R_LOGOUT_STAFF => st.auth.logout(req),
+                        R_OPERATOR | R_STAFF_OPERATOR => http.Response.no_content(),
+                        R_READY => ready_response(st.db, public_origin, receive_only),
+                        R_NEW_DRAFT | R_RESUME_CAPTURE | R_CAPTURE_SETTINGS_GET | R_CAPTURE_SETTINGS_PUT
+                        | R_DRAFT_INFO | R_DRAFT_SOURCE_GET | R_DRAFT_SOURCE_PUT | R_DRAFT_INVITE
+                        | R_DRAFT_CLAIM | R_DRAFT_CANCEL | R_DRAFT_CLOSE | R_DRAFT_RESUME | R_DRAFT_FINAL
+                        | R_DRAFT_DOWNLOAD | R_DRAFT_PRINT_POST | R_DRAFT_PRINT_GET | R_RECOVER_DRAFT =>
+                            draft_request(mut req, st.db, data_dir, public_origin, false),
+                        R_NEW_SESSION | R_SAVE_PHOTO | R_ISSUE | R_STAFF_SESSIONS | R_REVOKE | R_REISSUE =>
+                            delivery_request(mut req, st.db, data_dir, public_origin, false),
+                        R_PRINT_QR => staff_print_qr(st.auth, req, now, st.db, public_origin),
+                        R_PRINT_SETTINGS_GET | R_PRINT_SETTINGS_PUT | R_PRINT_DELIVER | R_PRINT_LIST
+                        | R_PRINT_DOWNLOAD | R_PRINT_PREVIEW | R_PRINT_DISCARD | R_PRINT_PAYMENT =>
+                            print_request(mut req, st.db, data_dir, false),
+                        _ => not_found_response(),
+                    },
+                }
+            },
+        );
+        result
+    }
+
+priv fn dispatch_guest(mut req: http.Request, rid: u32, state: std.sync.Shared<std.sync.Mutex<AppState>>, data_dir: str, public_origin: str, receive_only: bool) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sqlite.Sqlite, AwsLc, qr.Qr, std.Unsafe, std.mem.Arena } {
+        let result: http.Response = std.sync.Shared.with_mutex<AppState, http.Response>(
+            state,
+            |mut st: AppState| -> http.Response {
+                match rid {
+                    R_EDIT_AVAILABILITY => edit_availability_response(st.db, req.param(0) ?? ""),
+                    R_PICKUP_INFO => pickup_info_response(st.db, data_dir, req.param(0) ?? "", receive_only),
+                    R_PICKUP_IMAGE => pickup_image_response(st.db, data_dir, req.param(0) ?? "", false),
+                    R_PICKUP_DOWNLOAD => pickup_image_response(st.db, data_dir, req.param(0) ?? "", true),
+                    R_EDIT_INFO | R_EDIT_SOURCE | R_EDIT_CLAIM | R_EDIT_FINAL | R_EDIT_RESUME =>
+                        draft_request(mut req, st.db, data_dir, public_origin, true),
+                    R_SESSION_PRINT_GET | R_SESSION_PRINT_POST =>
+                        print_request(mut req, st.db, data_dir, true),
+                    _ => not_found_response(),
+                }
+            },
+        )
+        result
+    }

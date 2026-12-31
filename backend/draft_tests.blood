@@ -1,0 +1,457 @@
+namespace booth
+
+priv fn test_photo(value: u8) -> Vec<u8> fails { image.Error } {
+    let pixels = Vec.filled(16u64 * 16u64 * 4u64, value)
+    let img = image.Image { w: 16u32, h: 16u32, pixels }
+    image.jpeg_encode(img, 90u32)?
+}
+
+priv fn framed_fixture(db: sqlite.Db, now_ns: i64, photo: Vec<u8>) -> (str, Draft) needs { sqlite.Sqlite, std.mem.Arena, AwsLc } fails { Error, DraftError, sqlite.Error } {
+    let id = new_framed_draft(db, 2i64, "robotics-two-gray", now_ns)?
+    for i in 0..4i64 {
+        let _ = draft_source(db, id, i, .Some(photo.clone()), false, "", now_ns)?
+    }
+    let d = draft_invite(db, id, now_ns)?
+    (id, d)
+}
+
+test "draft counts, claims, final retry, revocation, expiry" {
+    provide { std.sys.Host, std.mem.Arena, sqlite.Sqlite, AwsLc } {
+        let tmp = std.test.TempDir.with_prefix("booth-draft-counts")?
+        defer tmp.close_quiet()
+        let dir = tmp.path()
+        let db = store_open(dir)?
+        defer sqlite.Db.close(move db)
+        let now: i64 = 1_800_000_000_000_000_000i64
+        let photo = test_photo(200u8)?
+
+        for count in [2i64, 3i64, 4i64, 6i64] {
+            let id = new_draft(db, count, now)?
+            let incomplete = try {
+                let _ = draft_invite(db, id, now)?
+                false
+            } catch {
+                Error.Conflict => true,
+                _ => false,
+            }
+            assert incomplete
+            for i in 0..(count + 2i64) {
+                if i == count {
+                    let missing_spares = try {
+                        claim_draft(db, id, false, "", now)?
+                        false
+                    } catch {
+                        Error.Conflict => true,
+                        _ => false,
+                    }
+                    assert missing_spares
+                }
+                let _ = draft_source(db, id, i, .Some(photo.clone()), false, "", now)?
+            }
+            let d = draft_invite(db, id, now)?
+            let last = draft_source(db, d.invite, count + 1i64, .None, true, "device", now)?
+            assert std.bytes.eq(last.view_of(), photo.view_of())
+            let excess = try {
+                let _ = draft_source(db, id, count + 2i64, .Some(photo.clone()), false, "", now)?
+                false
+            } catch {
+                Error.Unavailable => true,
+                _ => false,
+            }
+            assert excess
+
+            // The two claim interleavings Go's goroutine race can produce. The SQL update is
+            // a single CAS; each path below checks the winner and the loser's reply.
+            let pc_first = new_draft(db, count, now)?
+            for i in 0..(count + 2i64) {
+                let _ = draft_source(db, pc_first, i, .Some(photo.clone()), false, "", now)?
+            }
+            let pc_invite = draft_invite(db, pc_first, now)?
+            claim_draft(db, pc_first, false, "", now)?
+            let guest_lost = try {
+                claim_draft(db, pc_invite.invite, true, "device", now)?
+                false
+            } catch {
+                Error.Conflict => true,
+                _ => false,
+            }
+            assert guest_lost
+            let guest_first = new_draft(db, count, now)?
+            for i in 0..(count + 2i64) {
+                let _ = draft_source(db, guest_first, i, .Some(photo.clone()), false, "", now)?
+            }
+            let guest_invite = draft_invite(db, guest_first, now)?
+            claim_draft(db, guest_invite.invite, true, "device", now)?
+            let pc_lost = try {
+                claim_draft(db, guest_first, false, "", now)?
+                false
+            } catch {
+                Error.Conflict => true,
+                _ => false,
+            }
+            assert pc_lost
+
+            for chosen in [pc_first, guest_first] {
+                let current = draft(db, chosen, false, "", now)?
+                let guest = current.claimed == "phone"
+                let key = if guest { guest_invite.invite.clone() } else { chosen.clone() }
+                let device = if guest { "device" } else { "" }
+                if guest {
+                    let other_denied = try {
+                        let _ = draft(db, key, true, "other", now)?
+                        false
+                    } catch {
+                        DraftError.Claimed { id: claimed_id } => claimed_id == chosen,
+                        _ => false,
+                    }
+                    assert other_denied
+                }
+                claim_draft(db, key, guest, device, now)?
+                let _ = draft_source(db, chosen, 0i64, .Some(photo.clone()), false, "", now)?
+                let first = final_draft(db, dir, key, guest, device, photo.view_of(), now)?
+                let again = final_draft(db, dir, key, guest, device, photo.view_of(), now)?
+                assert again.token == first.token
+                delivery_revoke(db, chosen)?
+                let revoked = try {
+                    let _ = final_draft(db, dir, key, guest, device, photo.view_of(), now)?
+                    false
+                } catch {
+                    Error.Unavailable => true,
+                    _ => false,
+                }
+                assert revoked
+            }
+        }
+
+        for bad in [0i64, 1i64, 5i64, 7i64] {
+            let refused = try {
+                let _ = new_draft(db, bad, now)?
+                false
+            } catch {
+                Error.Conflict => true,
+                _ => false,
+            }
+            assert refused
+        }
+        let expiring = new_draft(db, 2i64, now)?
+        let later = now + 604_800_000_000_000i64
+        let expired = try {
+            let _ = draft(db, expiring, false, "", later)?
+            false
+        } catch {
+            Error.Unavailable => true,
+            _ => false,
+        }
+        assert expired
+    }
+}
+
+test "framed draft validation and legacy database" {
+    provide { std.sys.Host, std.mem.Arena, sqlite.Sqlite, AwsLc } {
+        let tmp = std.test.TempDir.with_prefix("booth-frames")?
+        defer tmp.close_quiet()
+        let dir = tmp.path()
+        let now: i64 = 1_800_000_000_000_000_000i64
+        let legacy_id: str = {
+            let first = store_open(dir)?
+            defer sqlite.Db.close(move first)
+            let id = new_draft(first, 2i64, now)?
+            let _ = first.execute("DROP TABLE draft_frames", [])?
+            id
+        }
+
+        let db = store_open(dir)?
+        defer sqlite.Db.close(move db)
+        let legacy = draft(db, legacy_id, false, "", now)?
+        assert legacy.frame_id == ""
+
+        let frames: [(str, i64); 6] = [
+            ("rbs-k42-six", 6i64),
+            ("my-team-six-strip", 4i64),
+            ("robotics-four-blue", 4i64),
+            ("robotics-two-gray", 2i64),
+            ("robotics-four-navy", 4i64),
+            ("navy-four-strip", 4i64),
+        ]
+        for item in frames {
+            let (frame, slots) = item
+            let id = new_framed_draft(db, slots, frame, now)?
+            let d = draft(db, id, false, "", now)?
+            assert d.frame_id == frame
+            let mismatch = try {
+                let _ = new_framed_draft(db, 3i64, frame, now)?
+                false
+            } catch {
+                Error.Conflict => true,
+                _ => false,
+            }
+            assert mismatch
+        }
+    }
+}
+
+test "draft recovery, close, and resume" {
+    provide { std.sys.Host, std.mem.Arena, sqlite.Sqlite, AwsLc } {
+        let tmp = std.test.TempDir.with_prefix("booth-recover")?
+        defer tmp.close_quiet()
+        let dir = tmp.path()
+        let db = store_open(dir)?
+        defer sqlite.Db.close(move db)
+        let now: i64 = 1_800_000_000_000_000_000i64
+        let photo = test_photo(180u8)?
+
+        let partial = new_draft(db, 2i64, now)?
+        let missing = try {
+            let _ = draft_source(db, partial, 0i64, .None, false, "", now)?
+            false
+        } catch {
+            Error.Unavailable => true,
+            _ => false,
+        }
+        assert missing
+        let _ = draft_source(db, partial, 1i64, .Some(photo.clone()), false, "", now)?
+        let partial_info = draft(db, partial, false, "", now)?
+        assert partial_info.uploaded == 0i64
+
+        let (id, d) = framed_fixture(db, now, photo.clone())?
+        let unclaimed_recover = try {
+            let _ = recover_draft(db, draft_reference(id), now)?
+            false
+        } catch {
+            Error.Unavailable => true,
+            _ => false,
+        }
+        assert unclaimed_recover
+        let operator_source = draft_source(db, id, 0i64, .None, false, "", now)?
+        assert std.bytes.eq(operator_source.view_of(), photo.view_of())
+        let missing_source = try {
+            let _ = draft_source(db, id, 4i64, .None, false, "", now)?
+            false
+        } catch {
+            Error.Unavailable => true,
+            _ => false,
+        }
+        assert missing_source
+        claim_draft(db, d.invite, true, "old", now)?
+        let close_phone = try {
+            close_draft(db, id, now)?
+            false
+        } catch {
+            Error.Conflict => true,
+            _ => false,
+        }
+        assert close_phone
+
+        let new_invite = recover_draft(db, draft_reference(id), now)?
+        assert new_invite.frame_id == "robotics-two-gray"
+        let old_invite = try {
+            let _ = draft(db, d.invite, true, "old", now)?
+            false
+        } catch {
+            Error.Unavailable => true,
+            _ => false,
+        }
+        assert old_invite
+        let status = draft(db, id, false, "", now)?
+        assert status.recovery_pending()
+        let republish = try {
+            let _ = draft_invite(db, id, now)?
+            false
+        } catch {
+            Error.Conflict => true,
+            _ => false,
+        }
+        assert republish
+        let booth_claim = try {
+            claim_draft(db, id, false, "", now)?
+            false
+        } catch {
+            Error.Conflict => true,
+            _ => false,
+        }
+        assert booth_claim
+        let close_recovery = try {
+            close_draft(db, id, now)?
+            false
+        } catch {
+            Error.Conflict => true,
+            _ => false,
+        }
+        assert close_recovery
+        let retry = recover_draft(db, draft_reference(id), now)?
+        let revoked_retry = try {
+            let _ = draft(db, new_invite.invite, true, "new", now)?
+            false
+        } catch {
+            Error.Unavailable => true,
+            _ => false,
+        }
+        assert revoked_retry
+        let new_invite = retry
+        let recovered_guest = draft(db, new_invite.invite, true, "new", now)?
+        assert recovered_guest.frame_id == "robotics-two-gray"
+        claim_draft(db, new_invite.invite, true, "new", now)?
+        let old_device = try {
+            let _ = resume_draft(db, dir, new_invite.invite, true, "old", now)?
+            false
+        } catch {
+            DraftError.Forbidden => true,
+            _ => false,
+        }
+        assert old_device
+        let no_final = try {
+            let _ = resume_draft(db, dir, new_invite.invite, true, "new", now)?
+            false
+        } catch {
+            Error.Unavailable | DeliveryError.Unavailable => true,
+            _ => false,
+        }
+        assert no_final
+        save_photo(db, dir, id, photo.view_of())?
+        let recover_final = try {
+            let _ = recover_draft(db, draft_reference(id), now)?
+            false
+        } catch {
+            Error.Unavailable => true,
+            _ => false,
+        }
+        assert recover_final
+        let first = resume_draft(db, dir, new_invite.invite, true, "new", now)?
+        let second = resume_draft(db, dir, new_invite.invite, true, "new", now)?
+        assert first.token == second.token
+
+        let (closed, _) = framed_fixture(db, now, photo.clone())?
+        claim_draft(db, closed, false, "", now)?
+        close_draft(db, closed, now)?
+        close_draft(db, closed, now)?
+        let closed_gone = try {
+            let _ = draft(db, closed, false, "", now)?
+            false
+        } catch {
+            Error.Unavailable => true,
+            _ => false,
+        }
+        assert closed_gone
+        let rows = db.query("SELECT count(*) FROM draft_sources WHERE draft_id=?", [sqlite.Value.Text(closed.clone())])?
+        assert draft_row_i64(rows[0], 0u64) == 4i64
+        let closed_resume = try {
+            let _ = resume_draft(db, dir, closed, false, "", now)?
+            false
+        } catch {
+            Error.Unavailable => true,
+            _ => false,
+        }
+        assert closed_resume
+
+        let (expired, old) = framed_fixture(db, now, photo.clone())?
+        claim_draft(db, old.invite, true, "device", now)?
+        let later = now + 604_800_000_000_000i64
+        let expired_recover = try {
+            let _ = recover_draft(db, draft_reference(expired), later)?
+            false
+        } catch {
+            Error.Unavailable => true,
+            _ => false,
+        }
+        assert expired_recover
+    }
+}
+
+test "capture recovery and replacement" {
+    provide { std.sys.Host, std.mem.Arena, sqlite.Sqlite, AwsLc } {
+        let tmp = std.test.TempDir.with_prefix("booth-capture")?
+        defer tmp.close_quiet()
+        let db = store_open(tmp.path())?
+        defer sqlite.Db.close(move db)
+        let now: i64 = 1_800_000_000_000_000_000i64
+        let old = test_photo(0u8)?
+        let replacement = test_photo(255u8)?
+        let id = new_capture_draft(db, 2i64, "", now)?
+        for i in [0i64, 2i64, 3i64] {
+            write_capture_source(db, id, i, old.view_of(), 1i64, now)?
+        }
+        let (d, indices) = resume_capture(db, id, now)?
+        assert indices.len() == 3u64
+        assert indices[0] == 0i64 && indices[1] == 2i64 && indices[2] == 3i64
+        let old_page = try {
+            write_capture_source(db, id, 1i64, old.view_of(), 1i64, now)?
+            false
+        } catch {
+            Error.Conflict => true,
+            _ => false,
+        }
+        assert old_page
+        let incomplete = try {
+            let _ = draft_invite(db, id, now)?
+            false
+        } catch {
+            Error.Conflict => true,
+            _ => false,
+        }
+        assert incomplete
+        write_capture_source(db, id, 1i64, old.view_of(), d.epoch, now)?
+        let before = draft_invite(db, id, now)?
+        replace_capture_source(db, id, 0i64, d.epoch, "replace-one", replacement.view_of(), now)?
+        let first = draft_invite(db, id, now)?
+        replace_capture_source(db, id, 0i64, d.epoch, "replace-one", replacement.view_of(), now)?
+        let after = draft_invite(db, id, now)?
+        assert first.invite == after.invite
+        assert first.invite != before.invite
+        let old_invite_claim = try {
+            claim_draft(db, before.invite, true, "phone", now)?
+            false
+        } catch {
+            Error.Unavailable => true,
+            _ => false,
+        }
+        assert old_invite_claim
+        claim_draft(db, after.invite, true, "phone", now)?
+        let after_claim = try {
+            replace_capture_source(db, id, 0i64, d.epoch, "replace-two", old.view_of(), now)?
+            false
+        } catch {
+            Error.Conflict => true,
+            _ => false,
+        }
+        assert after_claim
+        let got = draft_source(db, after.invite, 0i64, .None, true, "phone", now)?
+        assert std.bytes.eq(got.view_of(), replacement.view_of())
+        let rows = db.query("SELECT prior FROM draft_replacements WHERE draft_id=? AND operation=?", [
+            sqlite.Value.Text(id.clone()),
+            sqlite.Value.Text("replace-one".clone()),
+        ])?
+        assert rows.len() == 1u64
+        let prior = match rows[0].get(0u64) { sqlite.Value.Blob(bytes) => bytes, _ => Vec.new() }
+        assert std.bytes.eq(prior.view_of(), old.view_of())
+    }
+}
+
+test "capture count pinned" {
+    provide { std.sys.Host, std.mem.Arena, sqlite.Sqlite, AwsLc } {
+        let tmp = std.test.TempDir.with_prefix("booth-capture-short")?
+        defer tmp.close_quiet()
+        let db = store_open(tmp.path())?
+        defer sqlite.Db.close(move db)
+        let now: i64 = 1_800_000_000_000_000_000i64
+        set_short_capture(db, true)?
+        let id = new_capture_draft(db, 2i64, "", now)?
+        set_short_capture(db, false)?
+        let photo = test_photo(120u8)?
+        for i in 0..2i64 {
+            write_capture_source(db, id, i, photo.view_of(), 1i64, now)?
+        }
+        let extra = try {
+            let _ = draft_source(db, id, 2i64, .Some(photo.clone()), false, "", now)?
+            false
+        } catch {
+            Error.Unavailable => true,
+            _ => false,
+        }
+        assert extra
+        let _ = draft_invite(db, id, now)?
+        claim_draft(db, id, false, "", now)?
+        let legacy = new_draft(db, 2i64, now)?
+        let legacy_draft = draft(db, legacy, false, "", now)?
+        assert legacy_draft.total == 4i64
+    }
+}

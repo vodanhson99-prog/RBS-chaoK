@@ -1,0 +1,25 @@
+.scene { position:relative; width:100%; height:100%; min-height:7.25rem; isolation:isolate; }
+  .scene img { position:absolute; display:block; height:auto; image-rendering:pixelated; }
+  .scene .branch { inset:3% 0 auto auto; width:84%; }
+  .scene .lantern { inset:7% auto auto 13%; width:12%; transform-origin:50% 4%; }
+  .scene .petal { width:7%; }
+  .scene .petal-one { inset:50% auto auto 32%; }
+  .scene .petal-two { inset:37% 17% auto auto; }
+  .scene .spark { inset:auto auto 14% 11%; width:8%; }
+  .scene .envelope { inset:auto 13% 6% auto; width:9%; }
+  .scene .rover { inset:auto auto 24% 12%; width:34%; }
+  .scene .bench { inset:auto 6% 24% auto; width:37%; }
+  .scene .rail { position:absolute; inset:auto 5% 23% 6%; height:3px; background:var(--edge); }
+  .scene .lab-spark { position:absolute; inset:32% 44% auto auto; aspect-ratio:1; width:5px; background:#c8faff; box-shadow:8px -8px #3cc5eb,-6px 12px #58a6fc; }
+  @media (prefers-reduced-motion:no-preference) {
+    .scene .lantern { animation:sway 4.8s cubic-bezier(.23,1,.32,1) infinite alternate; }
+    .scene .petal { animation:drift 5.2s cubic-bezier(.29,.65,.44,1) infinite; }
+    .scene .petal-two { animation-delay:-2.2s; }
+    .scene .spark, .scene .envelope { animation:float 3.8s cubic-bezier(.23,1,.32,1) infinite alternate; }
+    .scene .envelope { animation-delay:-1.8s; }
+    .scene .rover { animation:patrol 6s cubic-bezier(.23,1,.32,1) infinite alternate; }
+  }
+  @keyframes sway { from { transform:rotate(-4deg); } to { transform:rotate(5deg); } }
+  @keyframes drift { 0% { transform:translate(-5px,-14px) rotate(-18deg); opacity:0; } 22%,70% { opacity:1; } 100% { transform:translate(18px,35px) rotate(28deg); opacity:0; } }
+  @keyframes float { to { transform:translateY(-8px); } }
+  @keyframes patrol { to { transform:translateX(16%); } }

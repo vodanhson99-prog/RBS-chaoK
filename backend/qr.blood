@@ -1,0 +1,80 @@
+namespace qr
+
+@repr(C) @derive(Copy)
+struct QRcode {
+    version: i32
+    width: i32
+    data: std.ffi.Ptr<u8>
+}
+
+pub shareable extern service Qr {
+    fn encode(text: std.ffi.CStr, version: i32, level: i32) -> Option<std.ffi.MutPtr<QRcode>> = "booth_qr_encode"
+    fn free(q: std.ffi.MutPtr<QRcode>) = "QRcode_free"
+}
+
+fn push_chunk(mut png: std.bytes.Bytes, kind: str, data: [u8]) {
+    png.push_u32_be(data.len().to_u32())
+    let start = png.len()
+    png.push_str(kind)
+    png.push_bytes(data)
+    let crc = std.hash.crc32(png.view_of()[start..png.len()])
+    png.push_u32_be(crc)
+}
+
+/// Encode any UTF-8 URL (no embedded NUL) as an 8-bit QR PNG exactly 256x256.
+/// The symbol keeps a 4-module quiet zone, scaled by the largest integer factor that fits,
+/// and is centered on a white 256x256 canvas.
+pub fn encode_png(url: str) -> std.bytes.Bytes needs { std.Unsafe, Qr } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(url)?
+        let found = Qr.encode(text, 0, 1)
+        if found is .Some(q) {
+            let code = q.read()
+            let w = code.width.to_u64()
+            let side = w + 8
+            let px: u64 = 256
+            let scale: u64 = px / side
+            let offset: u64 = (px - side * scale) / 2
+            let row = px + 1
+            let raw = Vec.filled<u8>(px * row, 255u8)
+            for y in 0..px {
+                raw[y * row] = 0u8
+            }
+            for my in 0..w {
+                for mx in 0..w {
+                    if (code.data.read_at(my * w + mx) & 1u8) != 0u8 {
+                        for py in 0..scale {
+                            for qx in 0..scale {
+                                let iy = offset + (my + 4) * scale + py
+                                let ix = offset + (mx + 4) * scale + qx
+                                raw[iy * row + 1 + ix] = 0u8
+                            }
+                        }
+                    }
+                }
+            }
+            Qr.free(q)
+            let compressed = std.compress.deflate.deflate_zlib(raw.view_of())
+            let ihdr = Vec.filled<u8>(13, 0u8)
+            ihdr[0] = (px >> 24).to_u8()
+            ihdr[1] = (px >> 16).to_u8()
+            ihdr[2] = (px >> 8).to_u8()
+            ihdr[3] = px.to_u8()
+            ihdr[4] = (px >> 24).to_u8()
+            ihdr[5] = (px >> 16).to_u8()
+            ihdr[6] = (px >> 8).to_u8()
+            ihdr[7] = px.to_u8()
+            ihdr[8] = 8u8
+            ihdr[9] = 0u8
+            let sig: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+            let png = std.bytes.Bytes.new()
+            png.push_bytes(sig)
+            push_chunk(mut png, "IHDR", ihdr.view_of())
+            push_chunk(mut png, "IDAT", compressed.view_of())
+            push_chunk(mut png, "IEND", [])
+            png
+        } else {
+            fail std.Malformed { at: 0 }
+        }
+    }
+}

@@ -1,0 +1,368 @@
+/// Tests for draft_http.blood preserving internal/httpapp/draft_test.go and
+/// draft_recovery_test.go behavior through draft_request.
+namespace booth
+
+priv const DH_SAMPLE_JPEG_B64: str = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAAIAAgBAREA/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oACAEBAAA/ACv/2Q=="
+priv const DH_OTHER_JPEG_B64: str = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAAIAAgBAREA/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oACAEBAAA/APXK/9k="
+
+priv fn dh_jpeg(base64: str) -> Vec<u8> fails { std.Malformed } {
+    let bytes: [u8] = base64
+    std.enc.base64_decode_vec(bytes, .Standard)?
+}
+
+priv fn dh_req(method: http.Method, target: str, headers: str, body: [u8]) -> http.Request fails { std.Malformed } {
+    let rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    rx.push_str(http.method_name(method))
+    rx.push_str(" ")
+    rx.push_str(target)
+    rx.push_str(" HTTP/1.1\r\nHost: localhost\r\n")
+    rx.push_str(headers)
+    if body.len() > 0u64 {
+        rx.push_str("Content-Length: ")
+        rx.push_u64(body.len())
+        rx.push_str("\r\n")
+    }
+    rx.push_str("\r\n")
+    rx.push_bytes(body)
+    let scan: u64 = 0u64
+    let parsed: http.Parsed = http.next_request(rx.view_of(), mut scan, 20_000_000u64)
+    match parsed {
+        http.Parsed.Whole { req } => http.Request.from_wire(req, move rx),
+        _ => fail std.Malformed { at: 0u64 },
+    }
+}
+
+priv fn dh_call(method: http.Method, target: str, headers: str, body: [u8], db: sqlite.Db, dir: str, origin: str, guest: bool) -> http.Response
+    needs { sqlite.Sqlite, AwsLc, std.mem.Arena, std.sys.Fs, std.sys.Random, std.sys.Clock, qr.Qr, std.Unsafe }
+    fails { std.Malformed } {
+    let req: http.Request = dh_req(method, target, headers, body)?
+    draft_request(mut req, db, dir, origin, guest)
+}
+
+priv fn dh_body(move res: http.Response) -> str {
+    let bytes: [u8] = http.Body.as_bytes(res.body)
+    try {
+        std.bytes.to_str(bytes)?
+    } catch {
+        _ => "",
+    }
+}
+
+priv fn dh_bearer(secret: str) -> str {
+    "Authorization: Bearer $secret\r\n"
+}
+
+@derive(std.Json)
+priv struct DhIdReply {
+    id: str = "",
+}
+
+@derive(std.Json)
+priv struct DhCreatedReply {
+    id: str = "",
+    total: i64 = 0,
+    @std.Json(rename: "writeEpoch") write_epoch: i64 = 0,
+}
+
+@derive(std.Json)
+priv struct DhSettingsReply {
+    short: bool = false,
+}
+
+@derive(std.Json)
+priv struct DhResumeCaptureReply {
+    @std.Json(rename: "savedIndices") saved_indices: Vec<i64> = [],
+    @std.Json(rename: "writeEpoch") write_epoch: i64 = 0,
+}
+
+@derive(std.Json)
+priv struct DhInviteReply {
+    url: str = "",
+    qr: str = "",
+    reference: str = "",
+}
+
+@derive(std.Json)
+priv struct DhDeliveryReply {
+    url: str = "",
+    @std.Json(rename: "expiresAt") expires_at: str = "",
+    qr: str = "",
+}
+
+@derive(std.Json)
+priv struct DhClaimedReply {
+    @std.Json(rename: "error") error_text: str = "",
+    reference: str = "",
+}
+
+@derive(std.Json)
+priv struct DhMetaReply {
+    @std.Json(rename: "frameId") frame_id: str = "",
+    @std.Json(rename: "hasFinal") has_final: bool = false,
+    slots: i64 = 0,
+    uploaded: i64 = 0,
+    reference: str = "",
+    url: str = "",
+    delivery: Option<DhDeliveryReply> = .None,
+    claimed: Option<str> = .None,
+}
+
+test "draft frame metadata matches Go create and guest/operator reads" {
+    provide { std.sys.Host, sqlite.Sqlite, std.mem.Arena, booth.AwsLc, qr.Qr, std.Unsafe } {
+        let tmp = std.r#test.TempDir.with_prefix("draft-http-frame")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir: str = std.r#test.TempDir.path(tmp)
+        let db: sqlite.Db = store_open(dir)?
+        defer sqlite.Db.close(move db)
+        let origin: str = "https://public"
+        let json_ct: str = "Content-Type: application/json\r\n"
+
+        for body in ["{\"slots\":2,\"frameId\":\"rbs-k42-six\"}", "{\"slots\":4,\"frameId\":\"unknown\"}"] {
+            let res: http.Response = dh_call(http.Method.Post, "/api/booth/drafts", json_ct, body, db, dir, origin, false)?
+            assert res.status == 409u16
+        }
+        let create: http.Response = dh_call(http.Method.Post, "/api/booth/drafts", json_ct, "{\"slots\":2,\"frameId\":\"robotics-two-gray\"}", db, dir, origin, false)?
+        assert create.status == 201u16
+        let created: DhIdReply = std.json.decode<DhIdReply>(dh_body(move create))?
+        assert created.id.len() == 26u64
+
+        let now_ns: i64 = std.sys.Clock.wall().ns
+        let plain: str = new_draft(db, 2i64, now_ns)?
+        let d: Draft = draft(db, created.id.clone(), false, "", now_ns)?
+        let plain_d: Draft = draft(db, plain.clone(), false, "", now_ns)?
+
+        let op_res: http.Response = dh_call(http.Method.Get, "/api/booth/drafts/${created.id}", "", [], db, dir, origin, false)?
+        assert op_res.status == 200u16
+        let op_meta: DhMetaReply = std.json.decode<DhMetaReply>(dh_body(move op_res))?
+        assert op_meta.frame_id == "robotics-two-gray" && op_meta.slots == 2i64 && op_meta.uploaded == 0i64
+
+        let guest_secret: str = std.text.repeat("a", 64u64)
+        let guest_headers: str = dh_bearer(guest_secret)
+        let guest_res: http.Response = dh_call(http.Method.Get, "/api/edit/${d.invite}", guest_headers, [], db, dir, origin, true)?
+        assert guest_res.status == 200u16
+        let guest_meta: DhMetaReply = std.json.decode<DhMetaReply>(dh_body(move guest_res))?
+        assert guest_meta.frame_id == "robotics-two-gray"
+
+        let plain_res: http.Response = dh_call(http.Method.Get, "/api/booth/drafts/${plain}", "", [], db, dir, origin, false)?
+        assert plain_res.status == 200u16
+        let plain_meta: DhMetaReply = std.json.decode<DhMetaReply>(dh_body(move plain_res))?
+        assert plain_meta.frame_id == ""
+        assert plain_d.invite.len() == 26u64
+    }
+}
+
+test "draft capture settings, capture create, epoch writes and resume-capture" {
+    provide { std.sys.Host, sqlite.Sqlite, std.mem.Arena, booth.AwsLc, qr.Qr, std.Unsafe } {
+        let tmp = std.r#test.TempDir.with_prefix("draft-http-capture")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir: str = std.r#test.TempDir.path(tmp)
+        let db: sqlite.Db = store_open(dir)?
+        defer sqlite.Db.close(move db)
+        let origin: str = "https://public"
+        let json_ct: str = "Content-Type: application/json\r\n"
+        let jpeg: Vec<u8> = dh_jpeg(DH_SAMPLE_JPEG_B64)?
+        let other: Vec<u8> = dh_jpeg(DH_OTHER_JPEG_B64)?
+
+        let set_res: http.Response = dh_call(http.Method.Put, "/api/staff/capture-settings", json_ct, "{\"short\":true}", db, dir, origin, false)?
+        assert set_res.status == 200u16
+        let settings: DhSettingsReply = std.json.decode<DhSettingsReply>(dh_body(move set_res))?
+        assert settings.short
+        let get_res: http.Response = dh_call(http.Method.Get, "/api/staff/capture-settings", "", [], db, dir, origin, false)?
+        let settings2: DhSettingsReply = std.json.decode<DhSettingsReply>(dh_body(move get_res))?
+        assert settings2.short
+        let missing_res: http.Response = dh_call(http.Method.Put, "/api/staff/capture-settings", json_ct, "{}", db, dir, origin, false)?
+        assert missing_res.status == 400u16 && dh_body(move missing_res).contains("Missing short setting")
+
+        let create: http.Response = dh_call(http.Method.Post, "/api/booth/drafts", json_ct, "{\"slots\":2,\"capture\":true}", db, dir, origin, false)?
+        assert create.status == 201u16
+        let created: DhCreatedReply = std.json.decode<DhCreatedReply>(dh_body(move create))?
+        assert created.total == 2i64 && created.write_epoch == 1i64
+        let id: str = created.id
+
+        let src0: str = "/api/booth/drafts/${id}/sources/0"
+        let bad_epoch: http.Response = dh_call(http.Method.Put, src0, "Content-Type: image/jpeg\r\nX-Capture-Epoch: 0\r\n", jpeg.view_of(), db, dir, origin, false)?
+        assert bad_epoch.status == 400u16 && dh_body(move bad_epoch) == "Invalid capture epoch\n"
+        let bad_text: http.Response = dh_call(http.Method.Put, src0, "Content-Type: image/jpeg\r\nX-Capture-Epoch: nope\r\n", jpeg.view_of(), db, dir, origin, false)?
+        assert bad_text.status == 400u16 && dh_body(move bad_text) == "Invalid capture epoch\n"
+
+        let put0: http.Response = dh_call(http.Method.Put, src0, "Content-Type: image/jpeg\r\nX-Capture-Epoch: 1\r\n", jpeg.view_of(), db, dir, origin, false)?
+        assert put0.status == 204u16
+        let get0: http.Response = dh_call(http.Method.Get, src0, "", [], db, dir, origin, false)?
+        assert get0.status == 200u16 && http.Body.as_bytes(get0.body) == jpeg.view_of()
+
+        let src1: str = "/api/booth/drafts/${id}/sources/1"
+        let put1: http.Response = dh_call(http.Method.Put, src1, "Content-Type: image/jpeg\r\nX-Capture-Epoch: 1\r\n", jpeg.view_of(), db, dir, origin, false)?
+        assert put1.status == 204u16
+        let replace: http.Response = dh_call(http.Method.Put, src1, "Content-Type: image/jpeg\r\nX-Capture-Epoch: 1\r\nX-Capture-Replacement: op-1\r\n", other.view_of(), db, dir, origin, false)?
+        assert replace.status == 204u16
+        let replaced_get: http.Response = dh_call(http.Method.Get, src1, "", [], db, dir, origin, false)?
+        assert http.Body.as_bytes(replaced_get.body) == other.view_of()
+
+        let resume: http.Response = dh_call(http.Method.Post, "/api/booth/drafts/${id}/resume-capture", "", [], db, dir, origin, false)?
+        assert resume.status == 200u16
+        let resumed: DhResumeCaptureReply = std.json.decode<DhResumeCaptureReply>(dh_body(move resume))?
+        assert resumed.write_epoch == 2i64 && resumed.saved_indices.len() == 2u64
+        let stale: http.Response = dh_call(http.Method.Put, src0, "Content-Type: image/jpeg\r\nX-Capture-Epoch: 1\r\n", jpeg.view_of(), db, dir, origin, false)?
+        assert stale.status == 409u16
+        let fresh: http.Response = dh_call(http.Method.Put, src0, "Content-Type: image/jpeg\r\nX-Capture-Epoch: 2\r\n", jpeg.view_of(), db, dir, origin, false)?
+        assert fresh.status == 204u16
+    }
+}
+
+test "draft PC upload, final, download and print retry match Go" {
+    provide { std.sys.Host, sqlite.Sqlite, std.mem.Arena, booth.AwsLc, qr.Qr, std.Unsafe } {
+        let tmp = std.r#test.TempDir.with_prefix("draft-http-pc")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir: str = std.r#test.TempDir.path(tmp)
+        let db: sqlite.Db = store_open(dir)?
+        defer sqlite.Db.close(move db)
+        print_init(db)?
+        print_set_accepting(db, true)?
+        let origin: str = "https://public"
+        let jpeg: Vec<u8> = dh_jpeg(DH_SAMPLE_JPEG_B64)?
+        let now_ns: i64 = std.sys.Clock.wall().ns
+        let id: str = new_draft(db, 2i64, now_ns)?
+        for i in 0..4u64 {
+            let put: http.Response = dh_call(http.Method.Put, "/api/booth/drafts/${id}/sources/${i}", "Content-Type: image/jpeg\r\n", jpeg.view_of(), db, dir, origin, false)?
+            assert put.status == 204u16
+        }
+        let claim: http.Response = dh_call(http.Method.Post, "/api/booth/drafts/${id}/claim", "", [], db, dir, origin, false)?
+        assert claim.status == 204u16
+        let early: http.Response = dh_call(http.Method.Get, "/api/booth/drafts/${id}/download", "", [], db, dir, origin, false)?
+        assert early.status == 404u16
+
+        let final_res: http.Response = dh_call(http.Method.Put, "/api/booth/drafts/${id}/final", "Content-Type: image/jpeg\r\n", jpeg.view_of(), db, dir, origin, false)?
+        assert final_res.status == 200u16
+        let delivery: DhDeliveryReply = std.json.decode<DhDeliveryReply>(dh_body(move final_res))?
+        assert delivery.url.starts_with("https://public/p/") && delivery.qr.len() > 0u64 && delivery.expires_at.len() > 0u64
+
+        let download: http.Response = dh_call(http.Method.Get, "/api/booth/drafts/${id}/download", "", [], db, dir, origin, false)?
+        assert download.status == 200u16 && http.Body.as_bytes(download.body) == jpeg.view_of()
+        let disposition: Option<str> = download.header("Content-Disposition")
+        assert disposition is .Some(v) && v.starts_with("attachment;")
+
+        let print_path: str = "/api/booth/drafts/${id}/print-requests"
+        let first: http.Response = dh_call(http.Method.Post, print_path, "", [], db, dir, origin, false)?
+        let second: http.Response = dh_call(http.Method.Post, print_path, "", [], db, dir, origin, false)?
+        assert first.status == 201u16 && second.status == 200u16
+        assert dh_body(move first) == dh_body(move second)
+        let status_res: http.Response = dh_call(http.Method.Get, print_path, "", [], db, dir, origin, false)?
+        assert status_res.status == 200u16 && dh_body(move status_res).contains("\"kind\":\"original\"")
+    }
+}
+
+test "draft guest phone claim, final, pickup delivery and revocation match Go" {
+    provide { std.sys.Host, sqlite.Sqlite, std.mem.Arena, booth.AwsLc, qr.Qr, std.Unsafe } {
+        let tmp = std.r#test.TempDir.with_prefix("draft-http-phone")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir: str = std.r#test.TempDir.path(tmp)
+        let db: sqlite.Db = store_open(dir)?
+        defer sqlite.Db.close(move db)
+        let origin: str = "https://public"
+        let json_ct: str = "Content-Type: application/json\r\n"
+        let jpeg: Vec<u8> = dh_jpeg(DH_SAMPLE_JPEG_B64)?
+
+        let create: http.Response = dh_call(http.Method.Post, "/api/booth/drafts", json_ct, "{\"slots\":2}", db, dir, origin, false)?
+        assert create.status == 201u16
+        let created: DhIdReply = std.json.decode<DhIdReply>(dh_body(move create))?
+        let id: str = created.id
+        for i in 0..4u64 {
+            let put: http.Response = dh_call(http.Method.Put, "/api/booth/drafts/${id}/sources/${i}", "Content-Type: image/jpeg\r\n", jpeg.view_of(), db, dir, origin, false)?
+            assert put.status == 204u16
+        }
+        let inv: http.Response = dh_call(http.Method.Post, "/api/booth/drafts/${id}/invite", "", [], db, dir, origin, false)?
+        assert inv.status == 200u16
+        let link: DhInviteReply = std.json.decode<DhInviteReply>(dh_body(move inv))?
+        assert link.reference == draft_reference(id)
+        let prefix: str = "https://public/edit/"
+        assert link.url.starts_with(prefix)
+        let token: str = link.url[prefix.len..link.url.len].clone()
+        let secret_a: str = std.text.repeat("a", 64u64)
+        let secret_b: str = std.text.repeat("b", 64u64)
+
+        let initial: http.Response = dh_call(http.Method.Get, "/api/edit/${token}", dh_bearer(secret_a), [], db, dir, origin, true)?
+        assert initial.status == 200u16
+        let meta: DhMetaReply = std.json.decode<DhMetaReply>(dh_body(move initial))?
+        assert meta.reference == link.reference
+
+        let claim: http.Response = dh_call(http.Method.Post, "/api/edit/${token}/claim", dh_bearer(secret_a), [], db, dir, origin, true)?
+        assert claim.status == 204u16
+        let other: http.Response = dh_call(http.Method.Get, "/api/edit/${token}", dh_bearer(secret_b), [], db, dir, origin, true)?
+        assert other.status == 403u16
+        let other_body: str = dh_body(move other)
+        let denied: DhClaimedReply = std.json.decode<DhClaimedReply>(other_body)?
+        assert denied.error_text == "claimed" && denied.reference == link.reference
+        assert !other_body.contains(id)
+
+        let final_headers: str = "Content-Type: image/jpeg\r\nAuthorization: Bearer $secret_a\r\n"
+        let final_res: http.Response = dh_call(http.Method.Put, "/api/edit/${token}/final", final_headers, jpeg.view_of(), db, dir, origin, true)?
+        assert final_res.status == 200u16
+        let delivered: DhDeliveryReply = std.json.decode<DhDeliveryReply>(dh_body(move final_res))?
+        assert delivered.url.starts_with("https://public/p/")
+        let restored_res: http.Response = dh_call(http.Method.Get, "/api/edit/${token}", dh_bearer(secret_a), [], db, dir, origin, true)?
+        assert restored_res.status == 200u16
+        let restored: DhMetaReply = std.json.decode<DhMetaReply>(dh_body(move restored_res))?
+        assert restored.url == delivered.url
+
+        let pickup_tail: str = delivered.url[origin.len..delivered.url.len].clone()
+        let pickup_req: http.Request = dh_req(http.Method.Get, "${pickup_tail}/image", "", [])?
+        let pickup: http.Response = delivery_request(mut pickup_req, db, dir, origin, true)
+        assert pickup.status == 200u16 && http.Body.as_bytes(pickup.body) == jpeg.view_of()
+
+        delivery_revoke(db, id)?
+        let revoked: http.Response = dh_call(http.Method.Get, "/api/edit/${token}", dh_bearer(secret_a), [], db, dir, origin, true)?
+        assert revoked.status == 404u16
+    }
+}
+
+test "draft recovery handlers and phone recovery invite rotation match Go" {
+    provide { std.sys.Host, sqlite.Sqlite, std.mem.Arena, booth.AwsLc, qr.Qr, std.Unsafe } {
+        let tmp = std.r#test.TempDir.with_prefix("draft-http-recover")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir: str = std.r#test.TempDir.path(tmp)
+        let db: sqlite.Db = store_open(dir)?
+        defer sqlite.Db.close(move db)
+        let origin: str = "https://public"
+        let jpeg: Vec<u8> = dh_jpeg(DH_SAMPLE_JPEG_B64)?
+        let now_ns: i64 = std.sys.Clock.wall().ns
+
+        let id: str = new_draft(db, 2i64, now_ns)?
+        for i in 0..4u64 {
+            let put: http.Response = dh_call(http.Method.Put, "/api/booth/drafts/${id}/sources/${i}", "Content-Type: image/jpeg\r\n", jpeg.view_of(), db, dir, origin, false)?
+            assert put.status == 204u16
+        }
+        let src: http.Response = dh_call(http.Method.Get, "/api/booth/drafts/${id}/sources/0", "", [], db, dir, origin, false)?
+        assert src.status == 200u16 && http.Body.as_bytes(src.body) == jpeg.view_of()
+        let meta_res: http.Response = dh_call(http.Method.Get, "/api/booth/drafts/${id}", "", [], db, dir, origin, false)?
+        let info: DhMetaReply = std.json.decode<DhMetaReply>(dh_body(move meta_res))?
+        assert info.uploaded == 4i64 && info.slots == 2i64 && !info.has_final
+
+        let claim: http.Response = dh_call(http.Method.Post, "/api/booth/drafts/${id}/claim", "", [], db, dir, origin, false)?
+        assert claim.status == 204u16
+        let _saved: DeliveryAsset = delivery_save(db, dir, id.clone(), jpeg.clone(), now_ns)?
+        let resume: http.Response = dh_call(http.Method.Post, "/api/booth/drafts/${id}/resume-final", "", [], db, dir, origin, false)?
+        assert resume.status == 200u16
+        let delivery: DhDeliveryReply = std.json.decode<DhDeliveryReply>(dh_body(move resume))?
+        assert delivery.url.len() > 0u64 && delivery.qr.len() > 0u64 && delivery.expires_at.len() > 0u64
+
+        let meta_res2: http.Response = dh_call(http.Method.Get, "/api/booth/drafts/${id}", "", [], db, dir, origin, false)?
+        let info2: DhMetaReply = std.json.decode<DhMetaReply>(dh_body(move meta_res2))?
+        assert info2.has_final && info2.delivery is .Some(_)
+        let close_res: http.Response = dh_call(http.Method.Post, "/api/booth/drafts/${id}/close", "", [], db, dir, origin, false)?
+        assert close_res.status == 409u16
+
+        let phone_id: str = new_draft(db, 2i64, now_ns)?
+        for i in 0..4u64 {
+            let put: http.Response = dh_call(http.Method.Put, "/api/booth/drafts/${phone_id}/sources/${i}", "Content-Type: image/jpeg\r\n", jpeg.view_of(), db, dir, origin, false)?
+            assert put.status == 204u16
+        }
+        let invite: Draft = draft_invite(db, phone_id.clone(), now_ns)?
+        claim_draft(db, invite.invite, true, "device", now_ns)?
+        let body: str = "{\"reference\":\"${draft_reference(phone_id)}\"}"
+        let recover: http.Response = dh_call(http.Method.Post, "/api/staff/drafts/recover", "Content-Type: application/json\r\n", body, db, dir, origin, false)?
+        assert recover.status == 200u16
+        let link: DhInviteReply = std.json.decode<DhInviteReply>(dh_body(move recover))?
+        assert link.url.starts_with("https://public/edit/") && link.qr.len() > 0u64
+        assert !link.url.ends_with(invite.invite)
+    }
+}

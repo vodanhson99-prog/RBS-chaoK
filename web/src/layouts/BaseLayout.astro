@@ -1,0 +1,14 @@
+---
+import '../app/app.css'
+import '../app/motion.css'
+const { title, motion = true } = Astro.props
+---
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title} · RBS Photobooth</title>
+  </head>
+  <body data-motion={motion ? undefined : 'off'} class={motion ? 'motion-page' : undefined}><div id="app"><slot /></div></body>
+</html>

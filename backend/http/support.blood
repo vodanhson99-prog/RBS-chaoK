@@ -1,0 +1,130 @@
+/// Shared HTTP response, decoding, privacy-header and error-mapping helpers for the booth app.
+namespace booth
+
+pub const MAX_JSON_BODY: u64 = 16_384u64
+
+/// Go `http.Error`: message + newline, text/plain; charset=utf-8, nosniff.
+pub fn http_error(status: u16, message: str) -> http.Response {
+    let body: str = std.text.with_capacity(message.len() + 1u64)
+    body.push(message)
+    body.push("\n")
+    http.Response.text(status, move body)
+        .with_header("Content-Type", "text/plain; charset=utf-8")
+        .with_header("X-Content-Type-Options", "nosniff")
+}
+
+/// Go `App.fail` responses, byte-for-byte.
+pub fn fail_unavailable() -> http.Response { http_error(404u16, "Link hoặc ảnh không còn khả dụng.") }
+pub fn fail_forbidden() -> http.Response { http_error(403u16, "Forbidden") }
+pub fn fail_conflict() -> http.Response { http_error(409u16, "Dữ liệu đã đổi. Kiểm tra lại trước khi tiếp tục.") }
+pub fn fail_too_large() -> http.Response { http_error(413u16, "Ảnh vượt giới hạn dung lượng.") }
+pub fn fail_invalid() -> http.Response { http_error(400u16, "Dữ liệu không hợp lệ.") }
+pub fn fail_internal() -> http.Response { http_error(500u16, "Không thể hoàn tất. Thử lại sau.") }
+
+/// Go `mime.ParseMediaType` base type: lowercase, trimmed, before `;`.
+pub fn media_base_type(req: http.Request) -> str {
+    let .Some(raw) = req.header("content-type") else { return "" }
+    let len: u64 = raw.len()
+    let end: u64 = len
+    for i in 0..len {
+        if raw.byte(i) == ';' {
+            end = i
+            break
+        }
+    }
+    raw[0..end].trim().ascii_lower_str()
+}
+
+/// Go `decode`: strict JSON object under 16 KiB after `application/json` check.
+pub fn decode_json<T: std.Json>(req: http.Request) -> Result<T, http.Response> {
+    if media_base_type(req) != "application/json" {
+        return .Err(http_error(415u16, "Expected JSON"))
+    }
+    let body: [u8] = req.body_bytes()
+    if body.len > MAX_JSON_BODY {
+        return .Err(http_error(400u16, "Invalid JSON"))
+    }
+    try {
+        let value: T = std.json.decode_bytes<T>(body)?
+        .Ok(value)
+    } catch {
+        std.json.Bad { .. } => .Err(http_error(400u16, "Invalid JSON")),
+    }
+}
+
+/// Go `json.NewEncoder(w).Encode(v)`: compact JSON plus trailing newline.
+pub fn reply_json<T: std.Json>(status: u16, value: T) -> http.Response {
+    let body: str = std.json.encode(value)
+    body.push("\n")
+    http.Response { status, content_type: "application/json", headers: "", body: .Text(body) }
+}
+
+/// Raw pre-encoded JSON text plus trailing newline (for dynamic option/omit fields).
+pub fn reply_json_text(status: u16, text: str) -> http.Response {
+    let body: str = text.clone()
+    body.push("\n")
+    http.Response { status, content_type: "application/json", headers: "", body: .Text(body) }
+}
+
+/// Go `jpegBody`: `image/jpeg` only, non-empty, at most `MAX_JPEG_BYTES`.
+pub fn jpeg_body(req: http.Request) -> Result<Vec<u8>, http.Response> {
+    if media_base_type(req) != "image/jpeg" {
+        return .Err(fail_invalid())
+    }
+    let raw: [u8] = req.body_bytes()
+    if raw.len > MAX_JPEG_BYTES {
+        return .Err(fail_too_large())
+    }
+    if raw.len == 0u64 {
+        return .Err(fail_invalid())
+    }
+    .Ok(raw.to_vec())
+}
+
+/// `image/jpeg` response owning `data`.
+pub fn jpeg_response(move data: Vec<u8>) -> http.Response {
+    http.Response { status: 200u16, content_type: "image/jpeg", headers: "", body: .Bytes(data) }
+}
+
+/// Go `device`: 64 lowercase hex characters after `Bearer `.
+pub fn bearer_device(req: http.Request) -> Option<str> {
+    let .Some(header) = req.header("authorization") else { return .None }
+    if !header.starts_with("Bearer ") {
+        return .None
+    }
+    if header.len() != 71u64 {
+        return .None
+    }
+    let value: str = header[7..71]
+    for i in 0..64u64 {
+        let c: u8 = value.byte(i)
+        let hex: bool = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+        if !hex {
+            return .None
+        }
+    }
+    .Some(value.clone())
+}
+
+/// Go `private` middleware headers, applied to every response on both listeners.
+pub fn with_privacy_headers(move res: http.Response) -> http.Response {
+    res
+        .with_header("Cache-Control", "no-store")
+        .with_header("Referrer-Policy", "no-referrer")
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("X-Robots-Tag", "noindex, nofollow")
+        .with_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self'; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
+}
+
+/// Go `isWrite`: anything except GET and HEAD.
+pub fn is_write(method: http.Method) -> bool {
+    !(method is http.Method.Get || method is http.Method.Head)
+}
+
+/// Go `http.Redirect(w, r, "/booth", 303)` for GET.
+pub fn redirect_see_other(location: str) -> http.Response {
+    let body: str = "<a href=\"$location\">See Other</a>.\n\n"
+    http.Response.text(303u16, move body)
+        .with_header("Content-Type", "text/html; charset=utf-8")
+        .with_header("Location", location)
+}

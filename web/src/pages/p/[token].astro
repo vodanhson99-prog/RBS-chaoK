@@ -1,0 +1,14 @@
+---
+import BaseLayout from '../../layouts/BaseLayout.astro'
+import App from '../../app/Pickup'
+import { forward } from '../../middleware'
+const token = Astro.params.token ?? ''
+const response = await forward(Astro.request, '/api/pickup/' + encodeURIComponent(token), Astro.url.host).catch(() => new Response('Backend unavailable', {status: 502}))
+response.headers.set('Cache-Control', 'no-store')
+response.headers.set('Referrer-Policy', 'no-referrer')
+if (!response.ok) return response
+await response.body?.cancel()
+Astro.response.headers.set('Cache-Control', 'no-store')
+Astro.response.headers.set('Referrer-Policy', 'no-referrer')
+---
+<BaseLayout title="Pickup"><App client:only="react" token={token} /></BaseLayout>

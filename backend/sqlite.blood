@@ -1,0 +1,247 @@
+/// Safe adapter over upstream SQLite 3 C API.
+namespace sqlite
+
+pub const BUSY_TIMEOUT_MS: i32 = 5000
+pub const SQLITE_MISUSE: i32 = 21
+pub const SQLITE_TOOBIG: i32 = 18
+
+priv const SQLITE_OK: i32 = 0
+priv const SQLITE_ROW: i32 = 100
+priv const SQLITE_DONE: i32 = 101
+priv const SQLITE_INTEGER: i32 = 1
+priv const SQLITE_TEXT: i32 = 3
+priv const SQLITE_BLOB: i32 = 4
+priv const SQLITE_NULL: i32 = 5
+priv const SQLITE_OPEN_READWRITE: i32 = 2
+priv const SQLITE_OPEN_CREATE: i32 = 4
+priv const SQLITE_TRANSIENT: u64 = std.u64.MAX
+priv const SQL_TEXT_MAX: u64 = 0x7fff_ffff
+priv const PRAGMAS: std.ffi.CStr = c"PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL;"
+
+shareable extern service Sqlite {
+    fn open_v2(path: std.ffi.CStr, mut db: u64, flags: i32, vfs: u64) -> i32 = "sqlite3_open_v2"
+    fn close_v2(db: u64) -> i32 = "sqlite3_close_v2"
+    fn exec(db: u64, sql: std.ffi.CStr, cb: u64, arg: u64, errmsg: u64) -> i32 = "sqlite3_exec"
+    fn prepare_v2(db: u64, @ptr sql: [u8], n: i32, mut stmt: u64, tail: u64) -> i32 = "sqlite3_prepare_v2"
+    fn finalize(stmt: u64) -> i32 = "sqlite3_finalize"
+    fn step(stmt: u64) -> i32 = "sqlite3_step"
+    fn bind_parameter_count(stmt: u64) -> i32 = "sqlite3_bind_parameter_count"
+    fn bind_null(stmt: u64, idx: i32) -> i32 = "sqlite3_bind_null"
+    fn bind_int64(stmt: u64, idx: i32, value: i64) -> i32 = "sqlite3_bind_int64"
+    fn bind_text(stmt: u64, idx: i32, @ptr data: [u8], n: i32, destructor: u64) -> i32 = "sqlite3_bind_text"
+    fn bind_blob(stmt: u64, idx: i32, @ptr data: [u8], n: i32, destructor: u64) -> i32 = "sqlite3_bind_blob"
+    fn column_count(stmt: u64) -> i32 = "sqlite3_column_count"
+    fn column_type(stmt: u64, col: i32) -> i32 = "sqlite3_column_type"
+    fn column_int64(stmt: u64, col: i32) -> i64 = "sqlite3_column_int64"
+    fn column_bytes(stmt: u64, col: i32) -> i32 = "sqlite3_column_bytes"
+    fn changes(db: u64) -> i32 = "sqlite3_changes"
+    fn errmsg(db: u64) -> std.ffi.CStr = "sqlite3_errmsg"
+    fn errstr(code: i32) -> std.ffi.CStr = "sqlite3_errstr"
+    fn copy_text(stmt: u64, col: i32, mut out: [u8]) -> u64 = "gate_sqlite_copy_text"
+    fn copy_blob(stmt: u64, col: i32, mut out: [u8]) -> u64 = "gate_sqlite_copy_blob"
+}
+
+@derive(Show)
+pub struct Error {
+    pub code: i32
+    pub message: str
+}
+
+pub enum Value {
+    Null,
+    Integer(i64),
+    Text(str),
+    Blob(Vec<u8>),
+}
+
+pub struct Row {
+    pub cols: Vec<Value>,
+}
+
+pub fn Row.len(row: Row) -> u64 {
+    row.cols.len()
+}
+
+pub fn Row.get(row: Row, index: u64) -> Value {
+    row.cols[index].clone()
+}
+
+pub linear struct Db {
+    priv handle: u64,
+}
+
+pub fn Db.open(path: str) -> Db needs { std.mem.Arena, Sqlite } fails { Error } {
+    let path_c = cstr(path, "path")?
+    let handle: u64 = 0
+    let rc = Sqlite.open_v2(path_c, mut handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, 0u64)
+    if rc != SQLITE_OK {
+        let e = error_from(handle, rc, "open")
+        if handle != 0u64 { let _ = Sqlite.close_v2(handle) }
+        fail e
+    }
+    if handle == 0u64 { fail Error { code: SQLITE_MISUSE, message: "open returned a null handle" } }
+    let rc2 = Sqlite.exec(handle, PRAGMAS, 0u64, 0u64, 0u64)
+    if rc2 != SQLITE_OK {
+        let e = error_from(handle, rc2, "configure pragmas")
+        let _ = Sqlite.close_v2(handle)
+        fail e
+    }
+    Db { handle }
+}
+
+pub fn Db.close(move db: Db) needs { Sqlite } {
+    let Db { handle } = move db
+    let _ = Sqlite.close_v2(handle)
+}
+
+pub fn Db.exec(db: Db, sql: str) -> () needs { std.mem.Arena, Sqlite } fails { Error } {
+    let sql_c = cstr(sql, "SQL")?
+    let rc = Sqlite.exec(db.handle, sql_c, 0u64, 0u64, 0u64)
+    if rc != SQLITE_OK { fail error_from(db.handle, rc, "exec") }
+}
+
+pub fn Db.rollback(db: Db) -> () needs { Sqlite } fails { Error } {
+    let rc = Sqlite.exec(db.handle, c"ROLLBACK", 0u64, 0u64, 0u64)
+    if rc != SQLITE_OK { fail error_from(db.handle, rc, "rollback") }
+}
+
+pub fn Db.execute(db: Db, sql: str, params: [Value]) -> u64 needs { Sqlite } fails { Error } {
+    let stmt = prepare(db.handle, sql)?
+    defer finalize(stmt)
+    bind_all(db.handle, stmt, params)?
+    let rc = Sqlite.step(stmt)
+    if rc == SQLITE_ROW { fail Error { code: SQLITE_MISUSE, message: "execute returned rows; use query" } }
+    if rc != SQLITE_DONE { fail error_from(db.handle, rc, "step") }
+    Sqlite.changes(db.handle).to_u64()
+}
+
+pub fn Db.query(db: Db, sql: str, params: [Value]) -> Vec<Row> needs { Sqlite } fails { Error } {
+    let stmt = prepare(db.handle, sql)?
+    defer finalize(stmt)
+    bind_all(db.handle, stmt, params)?
+    let rows: Vec<Row> = Vec.new()
+    loop {
+        let rc = Sqlite.step(stmt)
+        if rc == SQLITE_ROW {
+            rows.push(read_row(stmt)?)
+        } else if rc == SQLITE_DONE {
+            break
+        } else {
+            fail error_from(db.handle, rc, "step")
+        }
+    }
+    rows
+}
+
+priv fn cstr(s: str, what: str) -> std.ffi.CStr needs { std.mem.Arena } fails { Error } {
+    try { std.ffi.CStr.from_str(s)? } catch {
+        std.Malformed { at } => fail Error { code: SQLITE_MISUSE, message: "$what contains NUL at $at" },
+    }
+}
+
+priv fn cstr_text(c: std.ffi.CStr) -> str {
+    try { c.to_str()? } catch { std.Malformed { .. } => "<invalid UTF-8>" }
+}
+
+priv fn error_from(db: u64, code: i32, op: str) -> Error needs { Sqlite } {
+    let raw = if db != 0u64 { Sqlite.errmsg(db) } else { Sqlite.errstr(code) }
+    Error { code, message: "$op failed ($code): ${cstr_text(raw)}" }
+}
+
+priv fn finalize(stmt: u64) needs { Sqlite } {
+    let _ = Sqlite.finalize(stmt)
+}
+
+priv fn prepare(db: u64, sql: str) -> u64 needs { Sqlite } fails { Error } {
+    let bytes: [u8] = sql
+    let len = bytes.len()
+    if len == 0u64 { fail Error { code: SQLITE_MISUSE, message: "SQL is empty" } }
+    if len > SQL_TEXT_MAX { fail Error { code: SQLITE_TOOBIG, message: "SQL exceeds SQLite limit" } }
+    let nul = std.bytes.find_byte(bytes, 0u64, len, 0u8)
+    if nul < len { fail Error { code: SQLITE_MISUSE, message: "SQL contains NUL at $nul" } }
+    let stmt: u64 = 0
+    let rc = Sqlite.prepare_v2(db, bytes, len.to_i32(), mut stmt, 0u64)
+    if rc != SQLITE_OK { fail error_from(db, rc, "prepare") }
+    if stmt == 0u64 { fail Error { code: SQLITE_MISUSE, message: "SQL contains no statement" } }
+    stmt
+}
+
+priv fn bind_all(db: u64, stmt: u64, params: [Value]) -> () needs { Sqlite } fails { Error } {
+    let count = Sqlite.bind_parameter_count(stmt)
+    if count < 0 || count.to_u64() != params.len() {
+        fail Error { code: SQLITE_MISUSE, message: "expected $count parameters, got ${params.len()}" }
+    }
+    for i in 0..params.len() {
+        let idx = (i + 1u64).to_i32()
+        let rc = match params[i] {
+            Value.Null => Sqlite.bind_null(stmt, idx),
+            Value.Integer(value) => Sqlite.bind_int64(stmt, idx, value),
+            Value.Text(text) => bind_text(stmt, idx, text),
+            Value.Blob(blob) => bind_blob(stmt, idx, blob),
+        }
+        if rc != SQLITE_OK { fail error_from(db, rc, "bind") }
+    }
+}
+
+priv fn bind_text(stmt: u64, idx: i32, text: str) -> i32 needs { Sqlite } {
+    let len = text.len()
+    if len > SQL_TEXT_MAX { return SQLITE_TOOBIG }
+    if len == 0u64 { return Sqlite.bind_text(stmt, idx, b"\x00", 0i32, SQLITE_TRANSIENT) }
+    let bytes: [u8] = text
+    Sqlite.bind_text(stmt, idx, bytes, len.to_i32(), SQLITE_TRANSIENT)
+}
+
+priv fn bind_blob(stmt: u64, idx: i32, blob: [u8]) -> i32 needs { Sqlite } {
+    let len = blob.len()
+    if len > SQL_TEXT_MAX { return SQLITE_TOOBIG }
+    if len == 0u64 { return Sqlite.bind_blob(stmt, idx, b"\x00", 0i32, SQLITE_TRANSIENT) }
+    Sqlite.bind_blob(stmt, idx, blob, len.to_i32(), SQLITE_TRANSIENT)
+}
+
+priv fn read_row(stmt: u64) -> Row needs { Sqlite } fails { Error } {
+    let count = Sqlite.column_count(stmt)
+    if count < 0 { fail Error { code: count, message: "column_count failed" } }
+    let cols: Vec<Value> = Vec.with_capacity(count.to_u64())
+    for i in 0..count.to_u64() {
+        let col = i.to_i32()
+        let kind = Sqlite.column_type(stmt, col)
+        let value = if kind == SQLITE_NULL {
+            Value.Null
+        } else if kind == SQLITE_INTEGER {
+            Value.Integer(Sqlite.column_int64(stmt, col))
+        } else if kind == SQLITE_TEXT {
+            Value.Text(read_text(stmt, col)?)
+        } else if kind == SQLITE_BLOB {
+            Value.Blob(read_blob(stmt, col)?)
+        } else {
+            fail Error { code: kind, message: "unsupported column type $kind at column $i" }
+        }
+        cols.push(move value)
+    }
+    Row { cols }
+}
+
+priv fn read_text(stmt: u64, col: i32) -> str needs { Sqlite } fails { Error } {
+    let bytes = read_bytes(stmt, col, true)?
+    try { std.text.from_utf8(bytes)? } catch {
+        std.Malformed { at } => fail Error { code: SQLITE_MISUSE, message: "invalid UTF-8 at column $col byte $at" },
+    }
+}
+
+priv fn read_blob(stmt: u64, col: i32) -> Vec<u8> needs { Sqlite } fails { Error } {
+    read_bytes(stmt, col, false)?
+}
+
+priv fn read_bytes(stmt: u64, col: i32, text: bool) -> Vec<u8> needs { Sqlite } fails { Error } {
+    let n = Sqlite.column_bytes(stmt, col)
+    if n <= 0i32 { return Vec.new() }
+    let len = n.to_u64()
+    let out = Vec.filled<u8>(len, 0u8)
+    let copied = if text {
+        Sqlite.copy_text(stmt, col, mut out.slice_mut(0, len))
+    } else {
+        Sqlite.copy_blob(stmt, col, mut out.slice_mut(0, len))
+    }
+    if copied != len { fail Error { code: SQLITE_MISUSE, message: "short copy at column $col" } }
+    out
+}

@@ -1,0 +1,658 @@
+/// HTTP draft handlers: booth/guest draft lifecycle, source staging/capture, invite/recovery,
+/// final delivery, download and draft print requests.
+/// Port of internal/httpapp/draft.go (caller supplies auth/host/origin checks and static pages).
+namespace booth
+
+priv const DRAFT_HTTP_JSON_MAX: u64 = 16_384u64
+priv const DRAFT_HTTP_MAX_JPEG_BYTES: u64 = 12_582_912u64
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct DraftHttpNewBody {
+    slots: i64 = 0,
+    @std.Json(rename: "frameId") frame_id: str = "",
+    capture: bool = false,
+    exact: bool = false,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct DraftHttpSettingsBody {
+    short: Option<bool> = .None,
+    @std.Json(rename: "welcomeEnabled") welcome_enabled: Option<bool> = .None,
+    @std.Json(rename: "captureInterval") capture_interval: Option<i64> = .None,
+    start: bool = false,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct DraftHttpRecoverBody {
+    reference: str = "",
+}
+
+@derive(std.Json)
+priv struct DraftHttpIdReply {
+    id: str,
+}
+
+@derive(std.Json)
+priv struct DraftHttpCreatedReply {
+    id: str,
+    total: i64,
+    @std.Json(rename: "writeEpoch") write_epoch: i64,
+}
+
+@derive(std.Json)
+priv struct DraftHttpSettingsReply {
+    short: bool,
+    @std.Json(rename: "welcomeEnabled") welcome_enabled: bool,
+    @std.Json(rename: "captureInterval") capture_interval: i64,
+}
+
+@derive(std.Json)
+priv struct DraftHttpResumeCaptureReply {
+    @std.Json(rename: "savedIndices") saved_indices: Vec<i64>,
+    @std.Json(rename: "writeEpoch") write_epoch: i64,
+}
+
+@derive(std.Json)
+priv struct DraftHttpInviteReply {
+    qr: str,
+    reference: str,
+    url: str,
+}
+
+@derive(std.Json)
+priv struct DraftHttpRecoverReply {
+    qr: str,
+    url: str,
+}
+
+@derive(std.Json)
+priv struct DraftHttpDeliveryReply {
+    url: str,
+    @std.Json(rename: "expiresAt") expires_at: str,
+    qr: str,
+}
+
+@derive(std.Json)
+priv struct DraftHttpClaimedReply {
+    @std.Json(rename: "error") error_text: str,
+    reference: str,
+}
+
+@derive(std.Json)
+priv struct DraftHttpInfoReply {
+    claimed: Option<str> = .None,
+    @std.Json(omit_empty: true)
+    delivery: Option<DraftHttpDeliveryReply> = .None,
+    @std.Json(rename: "frameId") frame_id: str = "",
+    @std.Json(rename: "hasFinal") has_final: bool = false,
+    @std.Json(rename: "phoneReceiving", omit_empty: true)
+    phone_receiving: Option<bool> = .None,
+    @std.Json(rename: "recoveryPending", omit_empty: true)
+    recovery_pending: Option<bool> = .None,
+    @std.Json(omit_empty: true)
+    reference: Option<str> = .None,
+    slots: i64 = 0,
+    total: i64 = 0,
+    @std.Json(omit_empty: true)
+    uploaded: Option<i64> = .None,
+    @std.Json(omit_empty: true)
+    url: Option<str> = .None,
+    @std.Json(rename: "writeEpoch", omit_empty: true)
+    write_epoch: Option<i64> = .None,
+}
+
+/// Go `http.Error`: message, newline, text/plain; charset=utf-8, nosniff.
+priv fn draft_http_error(status: u16, message: str) -> http.Response {
+    let body: str = std.text.with_capacity(message.len() + 1u64)
+    body.push(message)
+    body.push("\n")
+    http.Response.text(status, move body)
+        .with_content_type("text/plain; charset=utf-8")
+        .with_header("X-Content-Type-Options", "nosniff")
+}
+
+priv fn draft_http_json<T: std.Json>(status: u16, value: T) -> http.Response {
+    http.Response {
+        status,
+        content_type: "application/json",
+        headers: "",
+        body: http.Body.Text("${std.json.encode<T>(value)}\n"),
+    }
+}
+
+priv fn draft_http_jpeg(move data: Vec<u8>) -> http.Response {
+    http.Response {
+        status: 200u16,
+        content_type: "image/jpeg",
+        headers: "",
+        body: http.Body.Bytes(move data),
+    }
+}
+
+/// Go `mime.ParseMediaType` base type: before `;`, trimmed, ASCII lowercase.
+priv fn draft_http_media_type(req: http.Request) -> str {
+    match req.header("Content-Type") {
+        .Some(value) => {
+            let parts = value.split(";")
+            let base = if parts.len() > 0u64 { parts[0].trim() } else { "" }
+            std.text.ascii_lower_str(base)
+        },
+        .None => "",
+    }
+}
+
+priv fn draft_http_is_get(method: http.Method) -> bool {
+    method is http.Method.Get || method is http.Method.Head
+}
+
+priv fn draft_http_method_not_allowed(allow: str) -> http.Response {
+    draft_http_error(405u16, "Method Not Allowed").with_header("Allow", allow)
+}
+
+/// Strict Go `decode`: JSON content type, <=16 KiB, one value, unknown fields rejected.
+priv fn draft_http_read_json<T: std.Json>(req: http.Request) -> Result<T, http.Response> {
+    if draft_http_media_type(req) != "application/json" {
+        return .Err(draft_http_error(415u16, "Expected JSON"))
+    }
+    let body: [u8] = req.body_bytes()
+    if body.len() > DRAFT_HTTP_JSON_MAX {
+        return .Err(draft_http_error(400u16, "Invalid JSON"))
+    }
+    try {
+        .Ok(std.json.decode_bytes<T>(body)?)
+    } catch {
+        std.json.Bad { .. } => .Err(draft_http_error(400u16, "Invalid JSON")),
+    }
+}
+
+/// Signed decimal parse equivalent to Go `strconv.Atoi` (64-bit int).
+priv fn draft_http_parse_i64(raw: str) -> Option<i64> {
+    let n: u64 = raw.len()
+    if n == 0u64 { return .None }
+    let i: u64 = 0u64
+    let neg: bool = false
+    let first: u8 = raw.byte(0u64)
+    if first == '+' || first == '-' {
+        neg = first == '-'
+        i = 1u64
+        if n == 1u64 { return .None }
+    }
+    let acc: u64 = 0u64
+    while i < n {
+        let c: u8 = raw.byte(i)
+        if c < '0' || c > '9' { return .None }
+        if acc > 922_337_203_685_477_580u64 { return .None }
+        acc = acc * 10u64 + (c - '0').to_u64()
+        i += 1u64
+    }
+    if neg {
+        if acc > 922_337_203_685_477_5808u64 { return .None }
+        if acc == 922_337_203_685_477_5808u64 { return .Some(-922_337_203_685_477_5807i64 - 1i64) }
+        .Some(-(acc.to_i64()))
+    } else {
+        if acc > 922_337_203_685_477_5807u64 { return .None }
+        .Some(acc.to_i64())
+    }
+}
+
+/// Go `device`: Authorization must be exactly `Bearer ` + 64 lowercase hex characters.
+priv fn draft_http_device(req: http.Request) -> str {
+    match req.header("Authorization") {
+        .Some(header) => {
+            if !header.starts_with("Bearer ") { return "" }
+            let value: str = header[7u64..header.len].clone()
+            if value.len() != 64u64 { return "" }
+            for i in 0..value.len {
+                let c: u8 = value.byte(i)
+                if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return "" }
+            }
+            value
+        },
+        .None => "",
+    }
+}
+
+/// Go `guestDevice`: `.None` means answer 403 Forbidden.
+priv fn draft_http_guest_device(req: http.Request, guest: bool) -> Option<str> {
+    if !guest { return .Some("") }
+    let dev: str = draft_http_device(req)
+    if dev == "" { .None } else { .Some(dev) }
+}
+
+/// Go `jpegBody`: image/jpeg content type, non-empty, <= MaxJPEGBytes.
+priv fn draft_http_jpeg_body(req: http.Request) -> Result<Vec<u8>, http.Response> {
+    if draft_http_media_type(req) != "image/jpeg" {
+        return .Err(draft_http_error(400u16, "Dữ liệu không hợp lệ."))
+    }
+    let body: [u8] = req.body_bytes()
+    if body.len() > DRAFT_HTTP_MAX_JPEG_BYTES {
+        return .Err(draft_http_error(413u16, "Ảnh vượt giới hạn dung lượng."))
+    }
+    if body.len() == 0u64 {
+        return .Err(draft_http_error(400u16, "Dữ liệu không hợp lệ."))
+    }
+    let data: Vec<u8> = Vec.with_capacity(body.len())
+    data.push_bytes(body)
+    .Ok(move data)
+}
+
+priv fn draft_http_format_time(ns: i64) -> str {
+    std.time.format_rfc3339(std.time.Timestamp { ns })
+}
+
+priv fn draft_http_qr_text(url: str) -> str needs { qr.Qr, std.Unsafe } fails { std.Malformed } {
+    let png = qr.encode_png(url)?
+    std.enc.base64_str(png.view_of(), .Standard)
+}
+
+priv fn draft_http_delivery_reply(record: DeliveryRecord, public_origin: str) -> DraftHttpDeliveryReply
+    needs { qr.Qr, std.Unsafe } fails { std.Malformed } {
+    let link: str = "${public_origin}/p/${record.token}"
+    let qr_text: str = draft_http_qr_text(link)?
+    DraftHttpDeliveryReply {
+        url: link,
+        expires_at: draft_http_format_time(record.expires_at_ns),
+        qr: qr_text,
+    }
+}
+
+priv fn draft_http_new(req: http.Request, db: sqlite.Db, now_ns: i64) -> http.Response
+    needs { sqlite.Sqlite, AwsLc, std.mem.Arena }
+    fails { Error, DraftError, sqlite.Error } {
+    let body: DraftHttpNewBody = match draft_http_read_json<DraftHttpNewBody>(req) {
+        .Ok(v) => v,
+        .Err(answer) => return answer,
+    }
+    let id: str = if body.capture && body.exact {
+        new_exact_capture_draft(db, body.slots, body.frame_id, now_ns)?
+    } else if body.capture {
+        new_capture_draft(db, body.slots, body.frame_id, now_ns)?
+    } else {
+        new_framed_draft(db, body.slots, body.frame_id, now_ns)?
+    }
+    if body.capture {
+        let d: Draft = draft(db, id.clone(), false, "", now_ns)?
+        return draft_http_json<DraftHttpCreatedReply>(201u16, DraftHttpCreatedReply {
+            id,
+            total: d.total,
+            write_epoch: d.epoch,
+        })
+    }
+    draft_http_json<DraftHttpIdReply>(201u16, DraftHttpIdReply { id })
+}
+
+priv fn draft_http_capture_settings(req: http.Request, db: sqlite.Db) -> http.Response
+    needs { sqlite.Sqlite } fails { sqlite.Error } {
+    if req.method() is http.Method.Put {
+        let body: DraftHttpSettingsBody = match draft_http_read_json<DraftHttpSettingsBody>(req) {
+            .Ok(v) => v,
+            .Err(answer) => return answer,
+        }
+        if body.capture_interval is .Some(value) {
+            if value != 5i64 && value != 15i64 { return draft_http_error(400u16, "Invalid capture interval") }
+        }
+        if body.short is .None && body.welcome_enabled is .None && body.capture_interval is .None && !body.start {
+            return draft_http_error(400u16, "Missing short setting")
+        }
+        if body.short is .Some(value) { set_short_capture(db, value)? }
+        if body.welcome_enabled is .Some(value) {
+            let _ = db.execute("UPDATE booth_controls SET welcome=? WHERE singleton=1", [sqlite.Value.Integer(if value { 1i64 } else { 0i64 })])?
+        }
+        if body.capture_interval is .Some(value) {
+            let _ = db.execute("UPDATE booth_controls SET interval_seconds=? WHERE singleton=1", [sqlite.Value.Integer(value)])?
+        }
+        if body.start { let _ = db.execute("UPDATE booth_controls SET trigger_count=trigger_count+1 WHERE singleton=1", [])? }
+    }
+    let short: bool = short_capture(db)?
+    let controls: BoothControls = booth_controls(db)?
+    draft_http_json<DraftHttpSettingsReply>(200u16, DraftHttpSettingsReply { short, welcome_enabled: controls.welcome, capture_interval: controls.interval_seconds })
+}
+
+priv fn draft_http_invite(req: http.Request, db: sqlite.Db, public_origin: str, id: str, now_ns: i64) -> http.Response
+    needs { sqlite.Sqlite, qr.Qr, std.Unsafe }
+    fails { Error, sqlite.Error, std.Malformed } {
+    let d: Draft = draft_invite(db, id, now_ns)?
+    let link: str = "${public_origin}/edit/${d.invite}"
+    let qr_text: str = draft_http_qr_text(link)?
+    draft_http_json<DraftHttpInviteReply>(200u16, DraftHttpInviteReply {
+        qr: qr_text,
+        reference: draft_reference(d.id),
+        url: link,
+    })
+}
+
+priv fn draft_http_recover(req: http.Request, db: sqlite.Db, public_origin: str, now_ns: i64) -> http.Response
+    needs { sqlite.Sqlite, AwsLc, qr.Qr, std.Unsafe }
+    fails { Error, sqlite.Error, std.Malformed } {
+    let body: DraftHttpRecoverBody = match draft_http_read_json<DraftHttpRecoverBody>(req) {
+        .Ok(v) => v,
+        .Err(answer) => return answer,
+    }
+    let d: Draft = recover_draft(db, body.reference, now_ns)?
+    let link: str = "${public_origin}/edit/${d.invite}"
+    let qr_text: str = draft_http_qr_text(link)?
+    draft_http_json<DraftHttpRecoverReply>(200u16, DraftHttpRecoverReply {
+        qr: qr_text,
+        url: link,
+    })
+}
+
+priv fn draft_http_info(req: http.Request, db: sqlite.Db, public_origin: str, key: str, guest: bool, now_ns: i64) -> http.Response
+    needs { sqlite.Sqlite, qr.Qr, std.Unsafe, std.sys.Fs, std.sys.Random }
+    fails { Error, DraftError, DeliveryError, sqlite.Error, std.sys.IoError, std.os.Errno, std.Malformed } {
+    let dev: str = match draft_http_guest_device(req, guest) {
+        .Some(v) => v,
+        .None => return draft_http_error(403u16, "Forbidden"),
+    }
+    let d: Draft = try {
+        draft(db, key, guest, dev, now_ns)?
+    } catch {
+        DraftError.Claimed { id } => {
+            if guest {
+                return draft_http_json<DraftHttpClaimedReply>(403u16, DraftHttpClaimedReply {
+                    error_text: "claimed",
+                    reference: draft_reference(id),
+                })
+            }
+            fail DraftError.Claimed { id }
+        },
+        e => fail e,
+    }
+    let claimed: Option<str> = if d.claimed != "" { .Some(d.claimed.clone()) } else { .None }
+    let info = DraftHttpInfoReply {
+        claimed,
+        frame_id: d.frame_id.clone(),
+        has_final: d.has_final,
+        slots: d.slots,
+        total: d.total,
+    }
+    if !guest {
+        info.uploaded = .Some(d.uploaded)
+        info.write_epoch = .Some(d.epoch)
+        info.recovery_pending = .Some(d.recovery_pending())
+        let active = db.query("SELECT 1 FROM phone_sources WHERE invite=? AND expires_ns>?", [sqlite.Value.Text(d.invite.clone()), sqlite.Value.Integer(now_ns)])?
+        info.phone_receiving = .Some(active.len() > 0u64)
+    } else {
+        info.reference = .Some(draft_reference(d.id))
+    }
+    if (guest && d.claimed == "phone") || (!guest && d.claimed == "pc") {
+        let existing: Option<DeliveryRecord> = try {
+            .Some(draft_delivery(db, key, guest, dev, now_ns)?)
+        } catch {
+            Error.Unavailable => .None,
+            e => fail e,
+        }
+        if existing is .Some(delivery) {
+            if guest {
+                info.url = .Some("${public_origin}/p/${delivery.token}")
+            } else {
+                info.delivery = .Some(draft_http_delivery_reply(delivery, public_origin)?)
+            }
+        }
+    }
+    draft_http_json<DraftHttpInfoReply>(200u16, info)
+}
+
+priv fn draft_http_source(req: http.Request, db: sqlite.Db, key: str, index_raw: str, guest: bool, now_ns: i64) -> http.Response
+    needs { sqlite.Sqlite, AwsLc, std.mem.Arena }
+    fails { Error, DraftError, sqlite.Error } {
+    let dev: str = match draft_http_guest_device(req, guest) {
+        .Some(v) => v,
+        .None => return draft_http_error(403u16, "Forbidden"),
+    }
+    let index: i64 = match draft_http_parse_i64(index_raw) {
+        .Some(v) => v,
+        .None => return draft_http_error(404u16, "Link hoặc ảnh không còn khả dụng."),
+    }
+    let method: http.Method = req.method()
+    let has_body: bool = !guest && !(method is http.Method.Get)
+    let data: Vec<u8> = Vec.new()
+    if has_body {
+        data = match draft_http_jpeg_body(req) {
+            .Ok(v) => v,
+            .Err(answer) => return answer,
+        }
+    }
+    let epoch_header: Option<str> = req.header("X-Capture-Epoch")
+    let replaced: bool = false
+    if !guest && has_body && epoch_header is .Some(epoch_raw) && epoch_raw != "" {
+        let epoch: i64 = match draft_http_parse_i64(epoch_raw) {
+            .Some(v) => v,
+            .None => 0i64,
+        }
+        if epoch < 1i64 { return draft_http_error(400u16, "Invalid capture epoch") }
+        let operation: Option<str> = req.header("X-Capture-Replacement")
+        match operation {
+            .Some(op) => if op != "" {
+                replace_capture_source(db, key, index, epoch, op, data.view_of(), now_ns)?
+                replaced = true
+            },
+            .None => {},
+        }
+        if !replaced {
+            write_capture_source(db, key, index, data.view_of(), epoch, now_ns)?
+        }
+    } else {
+        let maybe_data: Option<Vec<u8>> = if has_body { .Some(data.clone()) } else { .None }
+        let stored: Vec<u8> = draft_source(db, key, index, maybe_data, guest, dev, now_ns)?
+        data = stored
+        if guest {
+            let _ = db.execute("DELETE FROM phone_sources WHERE expires_ns<=?", [sqlite.Value.Integer(now_ns)])?
+            let _ = db.execute("INSERT OR REPLACE INTO phone_sources VALUES (?,?)", [sqlite.Value.Text(key.clone()), sqlite.Value.Integer(now_ns + 30_000_000_000i64)])?
+        }
+    }
+    if guest || method is http.Method.Get {
+        draft_http_jpeg(move data)
+    } else {
+        http.Response.no_content()
+    }
+}
+
+priv fn draft_http_final(req: http.Request, db: sqlite.Db, dir: str, public_origin: str, key: str, guest: bool, now_ns: i64) -> http.Response
+    needs { sqlite.Sqlite, std.sys.Fs, std.sys.Random, qr.Qr, std.Unsafe }
+    fails { Error, DraftError, DeliveryError, sqlite.Error, std.sys.IoError, std.os.Errno, std.Malformed } {
+    let dev: str = match draft_http_guest_device(req, guest) {
+        .Some(v) => v,
+        .None => return draft_http_error(403u16, "Forbidden"),
+    }
+    let data: Vec<u8> = match draft_http_jpeg_body(req) {
+        .Ok(v) => v,
+        .Err(answer) => return answer,
+    }
+    let record: DeliveryRecord = final_draft(db, dir, key, guest, dev, data.view_of(), now_ns)?
+    let reply: DraftHttpDeliveryReply = draft_http_delivery_reply(record, public_origin)?
+    draft_http_json<DraftHttpDeliveryReply>(200u16, reply)
+}
+
+priv fn draft_http_resume(req: http.Request, db: sqlite.Db, dir: str, public_origin: str, key: str, guest: bool, now_ns: i64) -> http.Response
+    needs { sqlite.Sqlite, std.sys.Fs, std.sys.Random, qr.Qr, std.Unsafe }
+    fails { Error, DraftError, DeliveryError, sqlite.Error, std.sys.IoError, std.os.Errno, std.Malformed } {
+    let dev: str = match draft_http_guest_device(req, guest) {
+        .Some(v) => v,
+        .None => return draft_http_error(403u16, "Forbidden"),
+    }
+    let record: DeliveryRecord = resume_draft(db, dir, key, guest, dev, now_ns)?
+    let reply: DraftHttpDeliveryReply = draft_http_delivery_reply(record, public_origin)?
+    draft_http_json<DraftHttpDeliveryReply>(200u16, reply)
+}
+
+priv fn draft_http_route_guest(req: http.Request, db: sqlite.Db, dir: str, public_origin: str, now_ns: i64) -> http.Response
+    needs { sqlite.Sqlite, AwsLc, std.mem.Arena, std.sys.Fs, std.sys.Random, qr.Qr, std.Unsafe }
+    fails { Error, DraftError, DeliveryError, sqlite.Error, std.sys.IoError, std.os.Errno, std.Malformed } {
+    let path: str = try {
+        std.bytes.to_str(req.path())?
+    } catch {
+        std.Malformed { .. } => return draft_http_error(404u16, "404 page not found"),
+    }
+    let parts = path.split("/")
+    let method: http.Method = req.method()
+
+    // GET /edit/{invite}: static page served by the caller's asset layer.
+    if parts.len() == 3u64 && parts[1] == "edit" && parts[2].len() > 0u64 {
+        if !draft_http_is_get(method) { return draft_http_method_not_allowed("GET, HEAD") }
+        return draft_http_error(404u16, "404 page not found")
+    }
+
+    if parts.len() == 4u64 && parts[1] == "api" && parts[2] == "edit" && parts[3].len() > 0u64 {
+        if !draft_http_is_get(method) { return draft_http_method_not_allowed("GET, HEAD") }
+        return draft_http_info(req, db, public_origin, parts[3], true, now_ns)?
+    }
+    if parts.len() == 6u64 && parts[1] == "api" && parts[2] == "edit" && parts[3].len() > 0u64
+        && parts[4] == "sources" && parts[5].len() > 0u64 {
+        if !draft_http_is_get(method) { return draft_http_method_not_allowed("GET, HEAD") }
+        return draft_http_source(req, db, parts[3], parts[5], true, now_ns)?
+    }
+    if parts.len() == 5u64 && parts[1] == "api" && parts[2] == "edit" && parts[3].len() > 0u64 {
+        if parts[4] == "claim" {
+            if !(method is http.Method.Post) { return draft_http_method_not_allowed("POST") }
+            let dev: str = match draft_http_guest_device(req, true) {
+                .Some(v) => v,
+                .None => return draft_http_error(403u16, "Forbidden"),
+            }
+            claim_draft(db, parts[3], true, dev, now_ns)?
+            return http.Response.no_content()
+        }
+        if parts[4] == "final" {
+            if !(method is http.Method.Put) { return draft_http_method_not_allowed("PUT") }
+            return draft_http_final(req, db, dir, public_origin, parts[3], true, now_ns)?
+        }
+        if parts[4] == "resume-final" {
+            if !(method is http.Method.Post) { return draft_http_method_not_allowed("POST") }
+            return draft_http_resume(req, db, dir, public_origin, parts[3], true, now_ns)?
+        }
+    }
+    draft_http_error(404u16, "404 page not found")
+}
+
+priv fn draft_http_route_operator(req: http.Request, db: sqlite.Db, dir: str, public_origin: str, now_ns: i64) -> http.Response
+    needs { sqlite.Sqlite, AwsLc, std.mem.Arena, std.sys.Fs, std.sys.Random, std.sys.Clock, qr.Qr, std.Unsafe }
+    fails { Error, DraftError, DeliveryError, PrintError, sqlite.Error, std.sys.IoError, std.os.Errno, std.Malformed } {
+    let path: str = try {
+        std.bytes.to_str(req.path())?
+    } catch {
+        std.Malformed { .. } => return draft_http_error(404u16, "404 page not found"),
+    }
+    let parts = path.split("/")
+    let method: http.Method = req.method()
+
+    if parts.len() == 4u64 && parts[1] == "api" && parts[2] == "booth" && parts[3] == "drafts" {
+        if !(method is http.Method.Post) { return draft_http_method_not_allowed("POST") }
+        return draft_http_new(req, db, now_ns)?
+    }
+    if parts.len() == 4u64 && parts[1] == "api" && parts[2] == "staff" && parts[3] == "capture-settings" {
+        if draft_http_is_get(method) || method is http.Method.Put {
+            return draft_http_capture_settings(req, db)?
+        }
+        return draft_http_method_not_allowed("GET, HEAD, PUT")
+    }
+    if parts.len() == 5u64 && parts[1] == "api" && parts[2] == "staff" && parts[3] == "drafts" && parts[4] == "recover" {
+        if !(method is http.Method.Post) { return draft_http_method_not_allowed("POST") }
+        return draft_http_recover(req, db, public_origin, now_ns)?
+    }
+    if parts.len() == 5u64 && parts[1] == "api" && parts[2] == "booth" && parts[3] == "drafts" && parts[4].len() > 0u64 {
+        if !draft_http_is_get(method) { return draft_http_method_not_allowed("GET, HEAD") }
+        return draft_http_info(req, db, public_origin, parts[4], false, now_ns)?
+    }
+    if parts.len() == 7u64 && parts[1] == "api" && parts[2] == "booth" && parts[3] == "drafts"
+        && parts[4].len() > 0u64 && parts[5] == "sources" && parts[6].len() > 0u64 {
+        if !(draft_http_is_get(method) || method is http.Method.Put) {
+            return draft_http_method_not_allowed("GET, HEAD, PUT")
+        }
+        return draft_http_source(req, db, parts[4], parts[6], false, now_ns)?
+    }
+    if parts.len() == 6u64 && parts[1] == "api" && parts[2] == "booth" && parts[3] == "drafts" && parts[4].len() > 0u64 {
+        let id: str = parts[4]
+        let action: str = parts[5]
+        if action == "resume-capture" {
+            if !(method is http.Method.Post) { return draft_http_method_not_allowed("POST") }
+            let (d, indices) = resume_capture(db, id, now_ns)?
+            return draft_http_json<DraftHttpResumeCaptureReply>(200u16, DraftHttpResumeCaptureReply {
+                saved_indices: indices,
+                write_epoch: d.epoch,
+            })
+        }
+        if action == "invite" {
+            if !(method is http.Method.Post) { return draft_http_method_not_allowed("POST") }
+            return draft_http_invite(req, db, public_origin, id, now_ns)?
+        }
+        if action == "claim" {
+            if !(method is http.Method.Post) { return draft_http_method_not_allowed("POST") }
+            claim_draft(db, id, false, "", now_ns)?
+            return http.Response.no_content()
+        }
+        if action == "cancel" {
+            if !(method is http.Method.Post) { return draft_http_method_not_allowed("POST") }
+            cancel_draft(db, id, now_ns)?
+            return http.Response.no_content()
+        }
+        if action == "close" {
+            if !(method is http.Method.Post) { return draft_http_method_not_allowed("POST") }
+            close_draft(db, id, now_ns)?
+            return http.Response.no_content()
+        }
+        if action == "resume-final" {
+            if !(method is http.Method.Post) { return draft_http_method_not_allowed("POST") }
+            return draft_http_resume(req, db, dir, public_origin, id, false, now_ns)?
+        }
+        if action == "final" {
+            if !(method is http.Method.Put) { return draft_http_method_not_allowed("PUT") }
+            return draft_http_final(req, db, dir, public_origin, id, false, now_ns)?
+        }
+        if action == "download" {
+            if !draft_http_is_get(method) { return draft_http_method_not_allowed("GET, HEAD") }
+            let record: DeliveryRecord = draft_delivery(db, id, false, "", now_ns)?
+            let asset: DeliveryAsset = delivery_resolve(db, dir, record.token, now_ns)?
+            return draft_http_jpeg(move asset.jpeg)
+                .with_header("Content-Disposition", "attachment; filename=\"RBS-photobooth.jpg\"")
+        }
+        if action == "print-requests" {
+            if draft_http_is_get(method) {
+                let record: DeliveryRecord = draft_delivery(db, id, false, "", now_ns)?
+                let list: Vec<PrintRequest> = print_for_guest(db, dir, record.token)?
+                for request in move list {
+                    if request.kind == "original" {
+                        return draft_http_json<PrintRequest>(200u16, request)
+                    }
+                }
+                return http.Response.no_content()
+            }
+            if method is http.Method.Post {
+                let record: DeliveryRecord = draft_delivery(db, id, false, "", now_ns)?
+                let (value, created) = print_add(db, dir, record.token, Option<Vec<u8>>.None)?
+                let status: u16 = if created { 201u16 } else { 200u16 }
+                return draft_http_json<PrintRequest>(status, value)
+            }
+            return draft_http_method_not_allowed("GET, HEAD, POST")
+        }
+    }
+    draft_http_error(404u16, "404 page not found")
+}
+
+/// Handles the draft/capture/draft-print subset of httpapp against a request whose auth,
+/// host/origin, and static-asset layer have already run.
+pub fn draft_request(mut req: http.Request, db: sqlite.Db, dir: str, public_origin: str, guest: bool) -> http.Response
+    needs { sqlite.Sqlite, AwsLc, std.mem.Arena, std.sys.Fs, std.sys.Random, std.sys.Clock, qr.Qr, std.Unsafe } {
+    let now_ns: i64 = std.sys.Clock.wall().ns
+    try {
+        delivery_ensure_schema(db)?
+        db.exec("CREATE TEMP TABLE IF NOT EXISTS phone_sources(invite TEXT PRIMARY KEY, expires_ns INTEGER NOT NULL)")?
+        print_init(db)?
+        if guest {
+            draft_http_route_guest(req, db, dir, public_origin, now_ns)?
+        } else {
+            draft_http_route_operator(req, db, dir, public_origin, now_ns)?
+        }
+    } catch {
+        DraftError.Claimed { .. } => draft_http_error(403u16, "Forbidden"),
+        DraftError.Forbidden => draft_http_error(403u16, "Forbidden"),
+        DeliveryError.Forbidden => draft_http_error(403u16, "Forbidden"),
+        Error.Unavailable | DeliveryError.Unavailable | PrintError.Unavailable => draft_http_error(404u16, "Link hoặc ảnh không còn khả dụng."),
+        Error.Conflict | DeliveryError.Conflict | PrintError.Conflict => draft_http_error(409u16, "Dữ liệu đã đổi. Kiểm tra lại trước khi tiếp tục."),
+        Error.InvalidJPEG | DeliveryError.InvalidJPEG | PrintError.Invalid | PrintError.InvalidJpeg => draft_http_error(400u16, "Dữ liệu không hợp lệ."),
+        DeliveryError.TooLarge | PrintError.TooLarge => draft_http_error(413u16, "Ảnh vượt giới hạn dung lượng."),
+        _ => draft_http_error(500u16, "Không thể hoàn tất. Thử lại sau."),
+    }
+}

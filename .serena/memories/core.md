@@ -1,0 +1,1 @@
+Booth and staff use the operator listener; guest assets and pickup use the guest listener. See `mem:tech_stack`, `mem:conventions`, `mem:suggested_commands`, `mem:task_completion`.

@@ -1,0 +1,341 @@
+namespace booth;
+
+priv const CFG_OPERATOR_PASS: str = "operator-password-1234"
+priv const CFG_STAFF_PASS: str = "staff-password-567890"
+
+priv fn cfg_write_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(path, text)?
+}
+
+priv fn cfg_join(root: str, rel: str) -> str {
+    std.path.join_in(std.path.host_flavor(), root, rel)
+}
+
+priv fn cfg_seed(root: str, with_operator_files: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(root)?
+    std.sys.Fs.make_dir_all(cfg_join(root, ".git"))?
+    let assets: str = cfg_join(root, "assets")
+    std.sys.Fs.make_dir_all(assets)?
+    cfg_write_text(cfg_join(assets, "pickup.html"), "<!doctype html>\n")?
+    if with_operator_files {
+        cfg_write_text(cfg_join(assets, "booth.html"), "<!doctype html>\n")?
+        cfg_write_text(cfg_join(assets, "staff.html"), "<!doctype html>\n")?
+    }
+}
+
+priv fn cfg_base_args(root: str) -> Vec<str> {
+    let args: Vec<str> = Vec.new()
+    args.push("-data".clone())
+    args.push(cfg_join(root, "data"))
+    args
+}
+
+priv fn cfg_args_with_origin(root: str, origin: str) -> Vec<str> {
+    let args: Vec<str> = cfg_base_args(root)
+    args.push("-public-origin".clone())
+    args.push(origin.clone())
+    args
+}
+
+priv fn cfg_args_with(root: str, flag: str, value: str) -> Vec<str> {
+    let args: Vec<str> = cfg_base_args(root)
+    args.push(flag.clone())
+    args.push(value.clone())
+    args
+}
+
+priv fn cfg_error_for(root: str, args: [str]) -> str needs { std.sys.Env, std.sys.Fs } {
+    try {
+        let _ = cfg_load_at(root, args)?
+        "NO_ERROR"
+    } catch {
+        LoadError { message } => message,
+    }
+}
+
+priv fn cfg_set_good_env() needs { std.sys.Env.TestControl } {
+    std.sys.Env.Test.set("RBS_OPERATOR_PASSWORD", CFG_OPERATOR_PASS)
+    std.sys.Env.Test.set("RBS_STAFF_PASSWORD", CFG_STAFF_PASS)
+}
+
+test "defaults resolve relative paths and public origin defaults to operator origin" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("booth-cfg-default")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        cfg_seed(root, true)?
+        provide { std.sys.Env.Test } {
+            cfg_set_good_env()
+            let args: Vec<str> = Vec.new()
+            args.push("-data".clone())
+            args.push("relative-data".clone())
+            let cfg: Config = cfg_load_at(root, args.view_of())?
+            assert cfg.data_dir == std.sys.Fs.resolve(cfg_join(root, "relative-data"))?
+            assert cfg.listen_addr == "127.0.0.1:8888"
+            assert cfg.operator_origin == "http://127.0.0.1:3000"
+            assert cfg.public_origin == "http://127.0.0.1:3000"
+            assert !cfg.receive_only
+            assert cfg.operator_password == CFG_OPERATOR_PASS
+            assert cfg.staff_password == CFG_STAFF_PASS
+            let st: std.sys.Stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(cfg.data_dir))?
+            assert st.kind is std.sys.FileKind.Dir
+        }
+    }
+}
+
+test "CLI supports Go flag forms, last value wins, and positional args stop parsing" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("booth-cfg-flags")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        cfg_seed(root, true)?
+        provide { std.sys.Env.Test } {
+            cfg_set_good_env()
+            let args: Vec<str> = Vec.new()
+            args.push("--data=ignored-data".clone())
+            args.push("-data".clone())
+            args.push(cfg_join(root, "data"))
+            args.push("--listen=127.0.0.1:9000".clone())
+            args.push("--operator-origin=http://127.0.0.1:9001".clone())
+            args.push("-receive-only=false".clone())
+            args.push("--public-origin=https://photos.example.org".clone())
+            let cfg: Config = cfg_load_at(root, args.view_of())?
+            assert cfg.data_dir == std.sys.Fs.resolve(cfg_join(root, "data"))?
+            assert cfg.listen_addr == "127.0.0.1:9000"
+            assert cfg.operator_origin == "http://127.0.0.1:9001"
+            assert cfg.public_origin == "https://photos.example.org"
+            assert !cfg.receive_only
+
+            let positional: Vec<str> = Vec.new()
+            positional.push("-data".clone())
+            positional.push(cfg_join(root, "data"))
+            positional.push("extra".clone())
+            positional.push("-receive-only".clone())
+            let cfg2: Config = cfg_load_at(root, positional.view_of())?
+            assert !cfg2.receive_only
+            assert cfg2.listen_addr == "127.0.0.1:8888"
+        }
+    }
+}
+
+test "CLI errors reject unknown flags, missing values, and bad booleans" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("booth-cfg-clierr")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        cfg_seed(root, true)?
+        provide { std.sys.Env.Test } {
+            cfg_set_good_env()
+            let unknown: Vec<str> = Vec.new()
+            unknown.push("--bogus".clone())
+            assert cfg_error_for(root, unknown.view_of()).contains("flag provided but not defined: -bogus")
+
+            let missing: Vec<str> = Vec.new()
+            missing.push("-data".clone())
+            assert cfg_error_for(root, missing.view_of()).contains("flag needs an argument: -data")
+
+            let bad_bool: Vec<str> = Vec.new()
+            bad_bool.push("-receive-only=maybe".clone())
+            assert cfg_error_for(root, bad_bool.view_of()).contains("invalid boolean value")
+        }
+    }
+}
+
+test "public origin validates HTTPS, loopback HTTP, default ports, lowercase, and canonical shape" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("booth-cfg-origin")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        cfg_seed(root, true)?
+        provide { std.sys.Env.Test } {
+            cfg_set_good_env()
+            let valid: [str; 5] = [
+                "https://photos.example.org",
+                "https://photos.example.org:8443",
+                "http://localhost",
+                "http://127.0.0.1:8121",
+                "http://[::1]:8121",
+            ]
+            for origin in valid {
+                let args: Vec<str> = cfg_args_with_origin(root, origin)
+                let cfg: Config = cfg_load_at(root, args.view_of())?
+                assert cfg.public_origin == origin
+            }
+            let bad_shape: [str; 10] = [
+                "http://photos.example.org",
+                "https://user@photos.example.org",
+                "https://photos.example.org/path",
+                "https://photos.example.org/",
+                "https://photos.example.org?x=1",
+                "https://photos.example.org#frag",
+                "ftp://photos.example.org",
+                "HTTPS://photos.example.org",
+                "https://photos.example.org:99999",
+                "https://",
+            ]
+            for origin in bad_shape {
+                let args: Vec<str> = cfg_args_with_origin(root, origin)
+                assert cfg_error_for(root, args.view_of()) == "public origin must be HTTPS (or loopback HTTP for testing), with no path"
+            }
+            let port_443: Vec<str> = cfg_args_with_origin(root, "https://photos.example.org:443")
+            assert cfg_error_for(root, port_443.view_of()) == "omit the default port from public origin"
+            let port_80: Vec<str> = cfg_args_with_origin(root, "http://127.0.0.1:80")
+            assert cfg_error_for(root, port_80.view_of()) == "omit the default port from public origin"
+            let upper: Vec<str> = cfg_args_with_origin(root, "https://Photos.example.org")
+            assert cfg_error_for(root, upper.view_of()) == "public origin host must be lowercase"
+            let long_origin: str = "https://"
+            for _ in 0..293u64 {
+                long_origin.push("a")
+            }
+            assert long_origin.len > 300u64
+            let too_long: Vec<str> = cfg_args_with_origin(root, long_origin)
+            assert cfg_error_for(root, too_long.view_of()) == "public origin must be HTTPS (or loopback HTTP for testing), with no path"
+        }
+    }
+}
+
+test "passwords come from project-root .env overriding inherited environment, reading only the two keys" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("booth-cfg-dotenv")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        cfg_seed(root, true)?
+        cfg_write_text(cfg_join(root, ".env"), "# comment\nOTHER_KEY=ignored\nRBS_OPERATOR_PASSWORD=\"file-operator-pass-123\"\nexport RBS_STAFF_PASSWORD='file-staff-pass-456'\n")?
+        std.sys.Fs.make_dir_all(cfg_join(root, "backend/nested"))?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("RBS_OPERATOR_PASSWORD", "inherited-operator-pass")
+            std.sys.Env.Test.set("RBS_STAFF_PASSWORD", "inherited-staff-pass")
+            let args: Vec<str> = cfg_base_args(root)
+            let cfg: Config = cfg_load_at(cfg_join(root, "backend/nested"), args.view_of())?
+            assert cfg.operator_password == "file-operator-pass-123"
+            assert cfg.staff_password == "file-staff-pass-456"
+
+            cfg_write_text(cfg_join(root, ".env"), "RBS_OPERATOR_PASSWORD=\n")?
+            assert cfg_error_for(cfg_join(root, "backend/nested"), args.view_of()) == "set distinct RBS_OPERATOR_PASSWORD and RBS_STAFF_PASSWORD, each at least 12 bytes"
+        }
+    }
+}
+
+test "passwords reject missing, short, and identical values unless receive-only" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("booth-cfg-pass")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        cfg_seed(root, true)?
+        provide { std.sys.Env.Test } {
+            let args: Vec<str> = cfg_base_args(root)
+            assert cfg_error_for(root, args.view_of()) == "set distinct RBS_OPERATOR_PASSWORD and RBS_STAFF_PASSWORD, each at least 12 bytes"
+            std.sys.Env.Test.set("RBS_OPERATOR_PASSWORD", "12345678901")
+            std.sys.Env.Test.set("RBS_STAFF_PASSWORD", CFG_STAFF_PASS)
+            assert cfg_error_for(root, args.view_of()) == "set distinct RBS_OPERATOR_PASSWORD and RBS_STAFF_PASSWORD, each at least 12 bytes"
+            std.sys.Env.Test.set("RBS_OPERATOR_PASSWORD", CFG_STAFF_PASS)
+            assert cfg_error_for(root, args.view_of()) == "set distinct RBS_OPERATOR_PASSWORD and RBS_STAFF_PASSWORD, each at least 12 bytes"
+            std.sys.Env.Test.set("RBS_OPERATOR_PASSWORD", CFG_OPERATOR_PASS)
+            let cfg: Config = cfg_load_at(root, args.view_of())?
+            assert cfg.operator_password == CFG_OPERATOR_PASS
+        }
+    }
+}
+
+test "local mode allows shared eight-byte credentials only on loopback" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let td = std.r#test.TempDir.with_prefix("booth-local-mode")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        cfg_seed(root, true)?
+        provide { std.sys.Env.Test } {
+            let path = cfg_join(root, ".env")
+            let args = cfg_base_args(root)
+            let shared = "RBS_OPERATOR_PASSWORD=test1234\nRBS_STAFF_PASSWORD=test1234\n"
+            cfg_write_text(path, "${shared}RBS_LOCAL_MODE=true\n")?
+            let cfg = cfg_load_at(root, args.view_of())?
+            assert cfg.operator_password == "test1234" && cfg.staff_password == "test1234"
+            let remote = cfg_args_with_origin(root, "https://localhost.example.org")
+            assert cfg_error_for(root, remote.view_of()) == "set distinct RBS_OPERATOR_PASSWORD and RBS_STAFF_PASSWORD, each at least 12 bytes"
+            cfg_write_text(path, "${shared}RBS_LOCAL_MODE=false\n")?
+            assert cfg_error_for(root, args.view_of()) != "NO_ERROR"
+            cfg_write_text(path, "RBS_LOCAL_MODE=true\nRBS_OPERATOR_PASSWORD=test1234\nRBS_STAFF_PASSWORD=\n")?
+            assert cfg_error_for(root, args.view_of()) != "NO_ERROR"
+        }
+    }
+}
+
+test "receive-only skips passwords but still validates listener" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("booth-cfg-receive")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        cfg_seed(root, false)?
+        provide { std.sys.Env.Test } {
+            let args: Vec<str> = cfg_args_with(root, "-receive-only", "true")
+            let cfg: Config = cfg_load_at(root, args.view_of())?
+            assert cfg.receive_only
+            assert cfg.operator_password == ""
+            assert cfg.staff_password == ""
+            assert cfg.public_origin == "http://127.0.0.1:3000"
+            let bad_listener: Vec<str> = cfg_args_with(root, "-listen", "0.0.0.0:8888")
+            bad_listener.push("-receive-only".clone())
+            assert cfg_error_for(root, bad_listener.view_of()) == "listener must use an explicit loopback IP and port"
+        }
+    }
+}
+
+test "listener validation accepts explicit loopback IP ports and rejects everything else" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("booth-cfg-listen")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        cfg_seed(root, true)?
+        provide { std.sys.Env.Test } {
+            cfg_set_good_env()
+            let valid: [str; 4] = [
+                "127.0.0.1:8120",
+                "127.0.0.1:0",
+                "[::1]:8121",
+                "127.255.0.1:8121",
+            ]
+            for addr in valid {
+                let args: Vec<str> = cfg_args_with(root, "-listen", addr)
+                let cfg: Config = cfg_load_at(root, args.view_of())?
+                assert cfg.listen_addr == addr
+            }
+            let bad: [str; 8] = [
+                "localhost:8120",
+                "0.0.0.0:8120",
+                "127.0.0.1",
+                "::1:8120",
+                "127.0.0.1:99999",
+                "127.0.0.1:abc",
+                ":8120",
+                "[::2]:8120",
+            ]
+            for addr in bad {
+                let args: Vec<str> = cfg_args_with(root, "-listen", addr)
+                assert cfg_error_for(root, args.view_of()) == "listener must use an explicit loopback IP and port"
+            }
+        }
+    }
+}
+
+test "config reads Env args and resolves paths under an isolated root" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("booth-cfg-wrapper")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        cfg_seed(root, true)?
+        provide { std.sys.Env.Test } {
+            cfg_set_good_env()
+            std.sys.Env.Test.push_arg("-data")
+            std.sys.Env.Test.push_arg(cfg_join(root, "data"))
+            std.sys.Env.Test.push_arg("-listen")
+            std.sys.Env.Test.push_arg("127.0.0.1:8888")
+            std.sys.Env.Test.push_arg("-operator-origin")
+            std.sys.Env.Test.push_arg("http://127.0.0.1:3000")
+            let args = std.os.args()
+            let cfg: Config = cfg_load_at(root, args.view_of())?
+            assert cfg.data_dir == std.sys.Fs.resolve(cfg_join(root, "data"))?
+            assert cfg.public_origin == "http://127.0.0.1:3000"
+            assert cfg.operator_password == CFG_OPERATOR_PASS
+        }
+    }
+}

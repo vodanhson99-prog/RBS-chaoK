@@ -1,0 +1,354 @@
+namespace booth
+
+const DELIVERY_TEST_SAMPLE_JPEG_B64: str = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAAIAAgBAREA/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oACAEBAAA/ACv/2Q=="
+const DELIVERY_TEST_OTHER_JPEG_B64: str = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAAIAAgBAREA/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oACAEBAAA/APXK/9k="
+
+priv fn delivery_test_sample_jpeg(base64: str) -> Vec<u8> fails { std.Malformed } {
+    let bytes: [u8] = base64
+    std.enc.base64_decode_vec(bytes, .Standard)?
+}
+
+priv fn delivery_test_json_req(method: http.Method, target: str, content_type: str, body: [u8]) -> http.Request fails { std.Malformed } {
+    let rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    rx.push_str(http.method_name(method))
+    rx.push_str(" ")
+    rx.push_str(target)
+    rx.push_str(" HTTP/1.1\r\nHost: localhost\r\n")
+    if content_type.len() > 0u64 {
+        rx.push_str("Content-Type: ")
+        rx.push_str(content_type)
+        rx.push_str("\r\n")
+    }
+    if body.len() > 0u64 {
+        rx.push_str("Content-Length: ")
+        rx.push_u64(body.len())
+        rx.push_str("\r\n")
+    }
+    rx.push_str("\r\n")
+    rx.push_bytes(body)
+    let scan: u64 = 0u64
+    let parsed: http.Parsed = http.next_request(rx.view_of(), mut scan, 20_000_000u64)
+    match parsed {
+        http.Parsed.Whole { req } => http.Request.from_wire(req, move rx),
+        _ => fail std.Malformed { at: 0u64 },
+    }
+}
+
+priv fn delivery_test_body_str(res: http.Response) -> str {
+    let bytes: [u8] = http.Body.as_bytes(res.body)
+    let out: Option<str> = try {
+        .Some(std.bytes.to_str(bytes)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    match out {
+        .Some(s) => s,
+        .None => "",
+    }
+}
+
+@derive(std.Json)
+priv struct DeliveryTestIdReply {
+    id: str,
+}
+
+@derive(std.Json)
+priv struct DeliveryTestIssueReply {
+    url: str,
+    @std.Json(rename: "expiresAt") expires_at: str,
+    qr: str,
+}
+
+@derive(std.Json)
+priv struct DeliveryTestSessionReply {
+    id: str,
+    status: str,
+    @std.Json(rename: "expiresAt") expires_at: str,
+}
+
+test "delivery window issue retry revoke reissue expiry matches Go" {
+    provide { std.sys.Host, sqlite.Sqlite, std.mem.Arena } {
+        let tmp = std.r#test.TempDir.with_prefix("delivery-window")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = sqlite.Db.open(std.r#test.TempDir.join(tmp, "booth.db")?)?
+        defer sqlite.Db.close(move db)
+        delivery_ensure_schema(db)?
+        let dir: str = std.r#test.TempDir.path(tmp)
+        let original: Vec<u8> = delivery_test_sample_jpeg(DELIVERY_TEST_SAMPLE_JPEG_B64)?
+        let other: Vec<u8> = delivery_test_sample_jpeg(DELIVERY_TEST_OTHER_JPEG_B64)?
+        let base_ns: i64 = std.time.parse_rfc3339("2026-12-29T12:00:00Z")?.ns
+        let now_ns: i64 = base_ns
+
+        let id: str = delivery_new_session(db)?
+        let unsaved: bool = try {
+            let _ = delivery_issue(db, dir, id, now_ns)?
+            false
+        } catch {
+            DeliveryError.Unavailable => true,
+            _ => false,
+        }
+        assert unsaved
+
+        let _saved: DeliveryAsset = delivery_save(db, dir, id, original.clone(), now_ns)?
+        let conflict: bool = try {
+            let _ = delivery_save(db, dir, id, other.clone(), now_ns)?
+            false
+        } catch {
+            DeliveryError.Conflict => true,
+            _ => false,
+        }
+        assert conflict
+
+        let first: DeliveryRecord = delivery_issue(db, dir, id, now_ns)?
+        assert first.expires_at_ns - now_ns == DELIVERY_WINDOW_NS
+        now_ns += 86_400_000_000_000i64
+        let same: DeliveryRecord = delivery_issue(db, dir, id, now_ns)?
+        assert same.token == first.token && same.expires_at_ns == first.expires_at_ns
+
+        delivery_revoke(db, id)?
+        let revoked_issue: bool = try {
+            let _ = delivery_issue(db, dir, id, now_ns)?
+            false
+        } catch {
+            DeliveryError.Unavailable => true,
+            _ => false,
+        }
+        assert revoked_issue
+
+        let next: DeliveryRecord = delivery_reissue(db, dir, id, "reissue-1", now_ns)?
+        assert next.token != first.token && next.expires_at_ns == first.expires_at_ns
+        let old_resolve: bool = try {
+            let _ = delivery_resolve(db, dir, first.token, now_ns)?
+            false
+        } catch {
+            DeliveryError.Unavailable => true,
+            _ => false,
+        }
+        assert old_resolve
+        let retry: DeliveryRecord = delivery_reissue(db, dir, id, "reissue-1", now_ns)?
+        assert retry.token == next.token && retry.expires_at_ns == next.expires_at_ns
+        let newest: DeliveryRecord = delivery_reissue(db, dir, id, "reissue-2", now_ns)?
+        assert newest.token != next.token
+        let stale_op: bool = try {
+            let _ = delivery_reissue(db, dir, id, "reissue-1", now_ns)?
+            false
+        } catch {
+            DeliveryError.Conflict => true,
+            _ => false,
+        }
+        assert stale_op
+
+        let _ok_asset: DeliveryAsset = delivery_resolve(db, dir, newest.token, first.expires_at_ns - 1i64)?
+        for delta in [0i64, 1i64] {
+            now_ns = first.expires_at_ns + delta
+            let at_expiry: bool = try {
+                let _ = delivery_resolve(db, dir, newest.token, now_ns)?
+                false
+            } catch {
+                DeliveryError.Unavailable => true,
+                _ => false,
+            }
+            assert at_expiry
+            let reissue_expired: bool = try {
+                let _ = delivery_reissue(db, dir, id, "reissue-1", now_ns)?
+                false
+            } catch {
+                DeliveryError.Unavailable => true,
+                _ => false,
+            }
+            assert reissue_expired
+        }
+
+        // Bad reissue operations are rejected before touching the session.
+        let empty_op: bool = try {
+            let _ = delivery_reissue(db, dir, id, "", base_ns)?
+            false
+        } catch {
+            DeliveryError.Conflict => true,
+            _ => false,
+        }
+        assert empty_op
+    }
+}
+
+test "delivery resolve rejects corrupt and missing jpeg files" {
+    provide { std.sys.Host, sqlite.Sqlite, std.mem.Arena } {
+        let tmp = std.r#test.TempDir.with_prefix("delivery-files")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = sqlite.Db.open(std.r#test.TempDir.join(tmp, "booth.db")?)?
+        defer sqlite.Db.close(move db)
+        delivery_ensure_schema(db)?
+        let dir: str = std.r#test.TempDir.path(tmp)
+        let original: Vec<u8> = delivery_test_sample_jpeg(DELIVERY_TEST_SAMPLE_JPEG_B64)?
+        let other: Vec<u8> = delivery_test_sample_jpeg(DELIVERY_TEST_OTHER_JPEG_B64)?
+        let now_ns: i64 = std.time.parse_rfc3339("2026-12-29T12:00:00Z")?.ns
+        let id: str = delivery_new_session(db)?
+        let _ = delivery_save(db, dir, id, original.clone(), now_ns)?
+        let link: DeliveryRecord = delivery_issue(db, dir, id, now_ns)?
+        let path: str = std.path.join(dir, "${id}.jpg")
+
+        std.sys.Fs.write_atomic(path.clone(), other.view_of())?
+        let corrupt: bool = try {
+            let _ = delivery_resolve(db, dir, link.token, now_ns)?
+            false
+        } catch {
+            DeliveryError.Unavailable => true,
+            _ => false,
+        }
+        assert corrupt
+        std.sys.Fs.remove(path)?
+        let missing: bool = try {
+            let _ = delivery_resolve(db, dir, link.token, now_ns)?
+            false
+        } catch {
+            DeliveryError.Unavailable => true,
+            _ => false,
+        }
+        assert missing
+    }
+}
+
+test "delivery_request serves sessions, issue, pickup image/download, revoke, reissue" {
+    provide { std.sys.Host, sqlite.Sqlite, qr.Qr, std.Unsafe, std.mem.Arena } {
+        let tmp = std.r#test.TempDir.with_prefix("delivery-http")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = sqlite.Db.open(std.r#test.TempDir.join(tmp, "booth.db")?)?
+        defer sqlite.Db.close(move db)
+        delivery_ensure_schema(db)?
+        let dir: str = std.r#test.TempDir.path(tmp)
+        let original: Vec<u8> = delivery_test_sample_jpeg(DELIVERY_TEST_SAMPLE_JPEG_B64)?
+        let public_origin: str = "https://photos.example"
+
+        let new_req: http.Request = delivery_test_json_req(http.Method.Post, "/api/booth/sessions", "", [])?
+        let new_res: http.Response = delivery_request(mut new_req, db, dir, public_origin, false)
+        assert new_res.status == 201u16
+        let created: DeliveryTestIdReply = std.json.decode<DeliveryTestIdReply>(delivery_test_body_str(new_res))?
+        let id: str = created.id
+        assert id.len() == 26u64
+
+        let unsaved_req: http.Request = delivery_test_json_req(http.Method.Get, "/api/staff/sessions", "", [])?
+        let unsaved_res: http.Response = delivery_request(mut unsaved_req, db, dir, public_origin, false)
+        assert unsaved_res.status == 200u16
+        assert !delivery_test_body_str(unsaved_res).contains(id)
+
+        let photo_path: str = "/api/booth/sessions/${id}/photo"
+        let bad_photo_req: http.Request = delivery_test_json_req(http.Method.Put, photo_path, "text/plain", original.view_of())?
+        let bad_photo_res: http.Response = delivery_request(mut bad_photo_req, db, dir, public_origin, false)
+        assert bad_photo_res.status == 400u16
+        assert delivery_test_body_str(bad_photo_res).contains("Dữ liệu không hợp lệ.")
+
+        let photo_req: http.Request = delivery_test_json_req(http.Method.Put, photo_path, "image/jpeg", original.view_of())?
+        let photo_res: http.Response = delivery_request(mut photo_req, db, dir, public_origin, false)
+        assert photo_res.status == 204u16
+
+        let issue_path: str = "/api/booth/sessions/${id}/issue"
+        let issue_req: http.Request = delivery_test_json_req(http.Method.Post, issue_path, "", [])?
+        let issue_res: http.Response = delivery_request(mut issue_req, db, dir, public_origin, false)
+        assert issue_res.status == 200u16
+        let issued: DeliveryTestIssueReply = std.json.decode<DeliveryTestIssueReply>(delivery_test_body_str(issue_res))?
+        let prefix: str = "https://photos.example/p/"
+        assert issued.url.starts_with(prefix)
+        assert issued.expires_at.len() > 0u64
+        let token: str = issued.url[prefix.len..issued.url.len].clone()
+
+        let qr_bytes: Vec<u8> = std.enc.base64_decode_vec(issued.qr, .Standard)?
+        assert qr_bytes[0] == 137u8 && qr_bytes[1] == 80u8 && qr_bytes[2] == 78u8 && qr_bytes[3] == 71u8
+        assert qr_bytes[16] == 0u8 && qr_bytes[17] == 0u8 && qr_bytes[18] == 1u8 && qr_bytes[19] == 0u8
+        assert qr_bytes[20] == 0u8 && qr_bytes[21] == 0u8 && qr_bytes[22] == 1u8 && qr_bytes[23] == 0u8
+
+        let image_path: str = "/p/${token}/image"
+        let image_req: http.Request = delivery_test_json_req(http.Method.Get, image_path, "", [])?
+        let image_res: http.Response = delivery_request(mut image_req, db, dir, public_origin, true)
+        assert image_res.status == 200u16
+        assert image_res.content_type == "image/jpeg"
+        let image_bytes: [u8] = http.Body.as_bytes(image_res.body)
+        assert image_bytes == original.view_of()
+
+        let download_path: str = "/p/${token}/download"
+        let download_req: http.Request = delivery_test_json_req(http.Method.Get, download_path, "", [])?
+        let download_res: http.Response = delivery_request(mut download_req, db, dir, public_origin, true)
+        assert download_res.status == 200u16
+        match download_res.header("Content-Disposition") {
+            .Some(v) => assert v == "attachment; filename=\"RBS-photobooth.jpg\"",
+            .None => assert false,
+        }
+
+        let info_path: str = "/api/pickup/${token}"
+        let info_req: http.Request = delivery_test_json_req(http.Method.Get, info_path, "", [])?
+        let info_res: http.Response = delivery_request(mut info_req, db, dir, public_origin, true)
+        assert info_res.status == 200u16
+        let info_body: str = delivery_test_body_str(info_res)
+        assert info_body.contains("\"printAvailable\":false")
+        assert info_body.contains("\"printAccepting\":false")
+        assert info_body.contains(id[0..8])
+
+        let staff_path: str = "/api/staff/sessions"
+        let list_req: http.Request = delivery_test_json_req(http.Method.Get, staff_path, "", [])?
+        let list_res: http.Response = delivery_request(mut list_req, db, dir, public_origin, false)
+        assert list_res.status == 200u16
+        let listed: Vec<DeliveryTestSessionReply> = std.json.decode<Vec<DeliveryTestSessionReply>>(delivery_test_body_str(list_res))?
+        assert listed.len() == 1u64 && listed[0].id == id && listed[0].status == "active"
+        assert !delivery_test_body_str(list_res).contains(token)
+
+        let revoke_path: str = "/api/staff/sessions/${id}/revoke"
+        let revoke_req: http.Request = delivery_test_json_req(http.Method.Post, revoke_path, "", [])?
+        let revoke_res: http.Response = delivery_request(mut revoke_req, db, dir, public_origin, false)
+        assert revoke_res.status == 204u16
+        let gone_req: http.Request = delivery_test_json_req(http.Method.Get, image_path, "", [])?
+        let gone_res: http.Response = delivery_request(mut gone_req, db, dir, public_origin, true)
+        assert gone_res.status == 404u16
+        assert delivery_test_body_str(gone_res).contains("Link hoặc ảnh không còn khả dụng.")
+
+        let reissue_path: str = "/api/staff/sessions/${id}/reissue"
+        let bad_type_req: http.Request = delivery_test_json_req(http.Method.Post, reissue_path, "text/plain", "{\"operation\":\"op-1\"}")?
+        let bad_type_res: http.Response = delivery_request(mut bad_type_req, db, dir, public_origin, false)
+        assert bad_type_res.status == 415u16
+        let unknown_req: http.Request = delivery_test_json_req(http.Method.Post, reissue_path, "application/json", "{\"operation\":\"op-1\",\"extra\":1}")?
+        let unknown_res: http.Response = delivery_request(mut unknown_req, db, dir, public_origin, false)
+        assert unknown_res.status == 400u16
+        let reissue_req: http.Request = delivery_test_json_req(http.Method.Post, reissue_path, "application/json", "{\"operation\":\"op-1\"}")?
+        let reissue_res: http.Response = delivery_request(mut reissue_req, db, dir, public_origin, false)
+        assert reissue_res.status == 200u16
+        let reissued: DeliveryTestIssueReply = std.json.decode<DeliveryTestIssueReply>(delivery_test_body_str(reissue_res))?
+        assert reissued.url != issued.url
+        assert reissued.expires_at == issued.expires_at
+        let old_gone_req: http.Request = delivery_test_json_req(http.Method.Get, image_path, "", [])?
+        let old_gone_res: http.Response = delivery_request(mut old_gone_req, db, dir, public_origin, true)
+        assert old_gone_res.status == 404u16
+        let new_token: str = reissued.url[prefix.len..reissued.url.len].clone()
+        let new_image_path: str = "/p/${new_token}/image"
+        let new_image_req: http.Request = delivery_test_json_req(http.Method.Get, new_image_path, "", [])?
+        let new_image_res: http.Response = delivery_request(mut new_image_req, db, dir, public_origin, true)
+        assert new_image_res.status == 200u16
+
+        let retry_req: http.Request = delivery_test_json_req(http.Method.Post, reissue_path, "application/json", "{\"operation\":\"op-1\"}")?
+        let retry_res: http.Response = delivery_request(mut retry_req, db, dir, public_origin, false)
+        let retried: DeliveryTestIssueReply = std.json.decode<DeliveryTestIssueReply>(delivery_test_body_str(retry_res))?
+        assert retry_res.status == 200u16 && retried.url == reissued.url
+    }
+}
+
+test "delivery_request rejects draft sessions for legacy photo and issue" {
+    provide { std.sys.Host, sqlite.Sqlite, qr.Qr, std.Unsafe, std.mem.Arena } {
+        let tmp = std.r#test.TempDir.with_prefix("delivery-draft")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = sqlite.Db.open(std.r#test.TempDir.join(tmp, "booth.db")?)?
+        defer sqlite.Db.close(move db)
+        delivery_ensure_schema(db)?
+        let dir: str = std.r#test.TempDir.path(tmp)
+        let original: Vec<u8> = delivery_test_sample_jpeg(DELIVERY_TEST_SAMPLE_JPEG_B64)?
+        let id: str = delivery_new_session(db)?
+        db.execute("INSERT INTO drafts(id,slots,invite,created_at) VALUES (?,?,?,?)", [
+            sqlite.Value.Text(id.clone()),
+            sqlite.Value.Integer(2i64),
+            sqlite.Value.Text("invite-token"),
+            sqlite.Value.Integer(1i64),
+        ])?
+        let photo_req: http.Request = delivery_test_json_req(http.Method.Put, "/api/booth/sessions/${id}/photo", "image/jpeg", original.view_of())?
+        let photo_res: http.Response = delivery_request(mut photo_req, db, dir, "https://photos.example", false)
+        assert photo_res.status == 409u16
+        let issue_req: http.Request = delivery_test_json_req(http.Method.Post, "/api/booth/sessions/${id}/issue", "", [])?
+        let issue_res: http.Response = delivery_request(mut issue_req, db, dir, "https://photos.example", false)
+        assert issue_res.status == 409u16
+    }
+}

@@ -4,7 +4,7 @@ Photobooth cho sự kiện của CLB Robotics. Khách chụp tại gian, chọn 
 
 ## Chạy cục bộ
 
-Cần **Node.js 24+**, **Go 1.26+** và camera mà trình duyệt truy cập được. Chạy từ gốc repo:
+Cần **Node.js 24+**, **Blood 0.0.28 Windows x64** ([bản phát hành](https://github.com/anomalyco/blood/releases/tag/v0.0.28), giải nén vào `%LOCALAPPDATA%/blood/sdk/0.0.28` hoặc thêm `bin` vào PATH), PowerShell 7, Python 3 để tải SQLite, LLVM/LLD, Visual Studio C++ Build Tools và Windows SDK và camera mà trình duyệt truy cập được. Chạy từ gốc repo:
 
 ```sh
 npm ci
@@ -12,7 +12,11 @@ npm ci --prefix web
 npm run build
 ```
 
-Trước khi khởi động, đặt hai biến môi trường `RBS_OPERATOR_PASSWORD` và `RBS_STAFF_PASSWORD` trong shell chạy server. Dùng hai mật khẩu khác nhau, mỗi mật khẩu tối thiểu 12 byte. Trên Windows, đặt biến trong PowerShell bằng `$env:RBS_OPERATOR_PASSWORD` và `$env:RBS_STAFF_PASSWORD`. Không ghi mật khẩu vào Git, mã frontend hoặc tài liệu. Tạo một thư mục dữ liệu riêng ngoài repo, rồi thay đường dẫn mẫu:
+Tạo file `.env` tại gốc repo, mỗi dòng dạng `TÊN=giá_trị` cho `RBS_OPERATOR_PASSWORD` và `RBS_STAFF_PASSWORD`. Mặc định hai giá trị phải khác nhau và dài ít nhất 12 byte mỗi giá trị. File được ưu tiên hơn biến môi trường. Không commit mật khẩu.
+
+Chỉ khi chạy thử trên máy, thêm `RBS_LOCAL_MODE=true` vào `.env` để dùng mật khẩu giống nhau, mỗi giá trị tối thiểu 8 byte. Tùy chọn này chỉ có hiệu lực khi public origin là loopback. Ai biết mật khẩu chung cũng đăng nhập được staff. Không dùng với tunnel hoặc tại sự kiện.
+
+Tạo một thư mục dữ liệu riêng ngoài repo, rồi thay đường dẫn mẫu:
 
 ```sh
 npm start -- -data "/duong-dan-rieng/rbs-data"
@@ -20,11 +24,26 @@ npm start -- -data "/duong-dan-rieng/rbs-data"
 
 | Địa chỉ | Dùng để |
 | --- | --- |
-| `http://127.0.0.1:8120/booth` | Đăng nhập máy booth, mở camera và chụp. |
-| `http://127.0.0.1:8120/staff` | Đăng nhập staff, xử lý yêu cầu in và quản lý link nhận ảnh. |
-| `http://127.0.0.1:8121` | Cổng khách cục bộ. Mở đường dẫn đầy đủ do ứng dụng phát, không phải chỉ địa chỉ gốc. |
+| `http://127.0.0.1:3000/booth` | Frontend Astro: đăng nhập máy booth, mở camera và chụp. |
+| `http://127.0.0.1:3000/staff` | Frontend Astro: đăng nhập staff, xử lý yêu cầu in và quản lý link nhận ảnh. |
+| `http://127.0.0.1:8888` | Blood API loopback; không mở trực tiếp cho người dùng hoặc Internet. |
 
 Dùng hồ sơ trình duyệt riêng cho staff và booth. Cấu hình mặc định phát QR trỏ về `127.0.0.1`; để thử cục bộ, mở link trên chính máy chạy server. Điện thoại quét QR mặc định sẽ không truy cập được.
+
+### Thử qua Wi-Fi bằng HTTPS
+
+Dùng chứng chỉ dev có IP Wi-Fi của máy trong SAN, được thiết bị thử tin cậy. Giữ khóa riêng ngoài repo. Dùng hai mật khẩu khác nhau, tối thiểu 12 byte, trong `.env`; không dùng mật khẩu chung cho LAN.
+
+```powershell
+$env:RBS_BIND_HOST = '192.168.1.109' # Thay bằng IP Wi-Fi của máy
+$env:RBS_OPERATOR_ORIGIN = "https://${env:RBS_BIND_HOST}:3443"
+$env:RBS_BACKEND_ORIGIN = 'http://127.0.0.1:8889'
+$env:RBS_TLS_CERT = 'C:\duong-dan-rieng\lan.crt'
+$env:RBS_TLS_KEY = 'C:\duong-dan-rieng\lan.key'
+npm run dev -- -data 'C:\duong-dan-rieng\rbs-lan-data'
+```
+
+Thiết bị cùng Wi-Fi mở origin HTTPS trên. Chỉ cho phép cổng frontend qua firewall; giữ cổng Blood ở loopback. Dùng thư mục dữ liệu riêng nếu chạy song song với bản loopback.
 
 ## Luồng sử dụng
 
@@ -38,7 +57,7 @@ Staff chọn chế độ chụp cho lượt mới: mặc định thêm hai tấm
 
 ## Dùng tại sự kiện
 
-Chỉ thử bằng ảnh mẫu đến khi trường duyệt quy trình sử dụng ảnh, quyền truy cập dữ liệu và cách vận hành. Trên máy booth, giữ cả hai cổng lắng nghe trên loopback. Cấu hình HTTPS với Tunnel **chỉ trỏ đến cổng khách** `http://127.0.0.1:8121`. Không đưa cổng `8120` ra Internet. Dùng origin HTTPS cố định, tên miền viết thường, không có path, dấu `/` cuối hoặc `:443`:
+Chỉ thử bằng ảnh mẫu đến khi trường duyệt quy trình sử dụng ảnh, quyền truy cập dữ liệu và cách vận hành. Astro phục vụ frontend trên cổng `3000`, Blood API nghe loopback trên cổng `8888`. Nếu dùng Tunnel, chỉ trỏ vào Astro/public guest ingress; không đưa Blood `8888` ra Internet. Dùng origin HTTPS cố định, tên miền viết thường, không có path, dấu `/` cuối hoặc `:443`:
 
 ```sh
 npm start -- -data "/duong-dan-rieng/rbs-data" -public-origin https://photos.example.org
@@ -48,7 +67,7 @@ Kiểm tra trên điện thoại thật qua mạng khách sẽ dùng: mở QR, c
 
 ### Đóng booth và giữ link nhận ảnh
 
-Ngừng tiến trình đang chạy, sau đó chạy lại với cùng `-data`, `-public-origin` và cổng khách (`-guest` nếu đã đổi), thêm `-receive-only`:
+Ngừng tiến trình đang chạy, sau đó chạy lại với cùng `-data`, `-public-origin` , thêm `-receive-only`:
 
 ```sh
 npm start -- -data "/duong-dan-rieng/rbs-data" -public-origin https://photos.example.org -receive-only
@@ -65,24 +84,24 @@ SQLite (`booth.sqlite`) và tệp ảnh nằm trong thư mục `-data`. Không �
 | `web/src/app/` | Booth, ghép ảnh, nhận ảnh và màn staff. |
 | `web/src/capture/` | Giao diện chụp camera và các trạng thái đếm ngược, gián đoạn, lỗi. |
 | `web/test/` | Ca Chromium cho luồng sản phẩm và màn chụp. |
-| `backend/cmd/booth/` | Điểm chạy server Go; phục vụ hai cổng độc lập. |
-| `backend/internal/session/` | Lưu ảnh và phiên, khôi phục dữ liệu, phát và kiểm tra link. |
-| `backend/internal/httpapp/` | Tuyến HTTP cho booth, khách và staff; xác thực và phân quyền. |
-| `backend/internal/printrequests/` | Yêu cầu in theo phiên bản và xác nhận thanh toán theo nhóm. |
+| `backend/main.blood` | Điểm chạy Blood API; một listener loopback. |
+| `backend/store.blood`, `backend/draft.blood`, `backend/delivery.blood` | Lưu ảnh và phiên, khôi phục dữ liệu, phát và kiểm tra link. |
+| `backend/http/` | Tuyến HTTP cho booth, khách và staff; xác thực và phân quyền. |
+| `backend/print.blood` | Yêu cầu in theo phiên bản và xác nhận thanh toán theo nhóm. |
 | `.agent/skills/` | Kỹ năng cục bộ cho agent, không phải chức năng runtime. |
 | `docs/brand-new-day/` | Nghiên cứu, thiết kế, hướng dẫn vận hành và nghiệm thu. |
 
-Frontend dùng **Svelte 5, Vite và TypeScript**. Backend dùng **Go, SQLite và hệ thống tệp cục bộ**. Cổng operator phục vụ booth/staff; cổng khách phục vụ link riêng và không mở tuyến staff. Bản dựng ứng dụng mà server dùng nằm trong `web/dist-app/`.
+Frontend dùng **Astro, React và TypeScript**. Backend dùng **Blood, SQLite và hệ thống tệp cục bộ**. Astro phục vụ booth, staff và các trang khách; host khách công khai không mở tuyến booth/staff. Bản dựng Astro nằm trong `web/dist-astro/`; Blood executable nằm trong `backend/booth.exe`.
 
 ## Phát triển và kiểm thử
 
 | Lệnh ở gốc repo | Kết quả |
 | --- | --- |
-| `npm run build` | Kiểm tra Svelte/TypeScript và dựng frontend. |
+| `npm run build` | Kiểm tra Astro/React/TypeScript và dựng frontend cùng `backend/booth.exe`. Lần đầu cần mạng để tải thư viện native. |
 | `npm start -- -data <duong-dan>` | Chạy backend với frontend đã build. |
 | `npm run dev` | Build rồi mở app với backend thật; cần cấu hình mật khẩu. |
 | `npm run preview` | Chạy riêng giao diện thử màn chụp tại `/preview/`, không thay cho luồng booth thật. |
-| `npm test` | Kiểm thử Go cho phiên, HTTP và yêu cầu in. |
+| `npm test` | Kiểm thử Blood native cho phiên, HTTP và yêu cầu in. |
 | `npm run test:e2e` | Build rồi chạy ca Chromium cho app và màn chụp preview. |
 
 Cài Chromium một lần trước khi chạy E2E:

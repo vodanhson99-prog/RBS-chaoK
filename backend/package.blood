@@ -1,0 +1,47 @@
+Package {
+    name: "booth"
+    version: "0.1.0"
+    entry: "booth.main"
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "image", source: .Blood, caps: [] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "booth_qr_encode",
+            "QRcode_free",
+            "sqlite3_*",
+            "gate_sqlite_*",
+            "anomaly_awslc_RAND_bytes",
+            "anomaly_awslc_SHA256"
+        ]
+        common: Link {
+            include_dirs: ["vendor/libqrencode", "vendor/sqlite"]
+            c_flags: ["-DHAVE_CONFIG_H=1"]
+            c_sources: [
+                "vendor/libqrencode/qrencode.c",
+                "vendor/libqrencode/qrinput.c",
+                "vendor/libqrencode/bitstream.c",
+                "vendor/libqrencode/qrspec.c",
+                "vendor/libqrencode/rsecc.c",
+                "vendor/libqrencode/split.c",
+                "vendor/libqrencode/mask.c",
+                "vendor/libqrencode/mqrspec.c",
+                "vendor/libqrencode/mmask.c",
+                "vendor/sqlite/sqlite3.c",
+                "qr_shim.c",
+                "sqlite_shim.c"
+            ]
+            libs: ["anomaly_awslc_crypto"]
+            lib_dirs: ["vendor/lib"]
+        }
+        windows: Link {
+            libs: ["ws2_32", "advapi32", "bcrypt", "user32"]
+        }
+    }
+}

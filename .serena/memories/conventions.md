@@ -1,0 +1,1 @@
+Preserve role-separated cookies and Origin gates. Private data must be outside served assets. Local credentials belong in project .env, never User scope.

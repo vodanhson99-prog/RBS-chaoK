@@ -1,0 +1,40 @@
+namespace qr
+
+test "encode_png emits distinct PNG bytes for distinct URLs" {
+    provide { std.Unsafe, Qr } {
+        let a = encode_png("https://example.com/rbs/a")?
+        let b = encode_png("https://photos.example.org/p/abc123")?
+        assert a.len() > 8u64
+        assert b.len() > 8u64
+        assert a.view_of()[0] == 137u8
+        assert a.view_of()[1] == 80u8
+        assert a.view_of()[2] == 78u8
+        assert a.view_of()[3] == 71u8
+        assert b.view_of()[0] == 137u8
+        assert b.view_of()[1] == 80u8
+        assert std.hash.crc32(a.view_of()) != std.hash.crc32(b.view_of())
+    }
+}
+
+test "encode_png emits a 256x256 PNG with valid IHDR and IEND" {
+    provide { std.Unsafe, Qr } {
+        let png = encode_png("https://photos.example.org/p/abc123")?
+        let bytes = png.view_of()
+        assert bytes.len() > 33u64
+        assert bytes[0] == 137u8
+        assert bytes[1] == 80u8
+        assert bytes[2] == 78u8
+        assert bytes[3] == 71u8
+        assert bytes[12] == 'I'
+        assert bytes[13] == 'H'
+        assert bytes[14] == 'D'
+        assert bytes[15] == 'R'
+        assert bytes[16] == 0u8 && bytes[17] == 0u8 && bytes[18] == 1u8 && bytes[19] == 0u8
+        assert bytes[20] == 0u8 && bytes[21] == 0u8 && bytes[22] == 1u8 && bytes[23] == 0u8
+        let n = bytes.len()
+        assert bytes[n - 8] == 'I'
+        assert bytes[n - 7] == 'E'
+        assert bytes[n - 6] == 'N'
+        assert bytes[n - 5] == 'D'
+    }
+}

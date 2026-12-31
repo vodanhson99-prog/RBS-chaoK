@@ -1,0 +1,178 @@
+/// RBS Blood backend entry point: one loopback listener, graceful shutdown and SQLite/auth wiring.
+namespace booth
+
+priv fn tick(stop: std.sync.Atomic<u32>) -> http.TickAction {
+    if std.sync.Atomic.load(stop, std.sync.Ordering.Acquire) != 0u32 {
+        http.TickAction.Stop
+    } else {
+        http.TickAction.Continue
+    }
+}
+
+priv fn parse_ipv4_host(raw: str) -> Option<u32> {
+    let parts: Vec<str> = raw.split(".")
+    if parts.len() != 4u64 { return .None }
+    let out: u32 = 0u32
+    for i in 0..4u64 {
+        let p: str = parts[i]
+        if p.len() == 0u64 || p.len() > 3u64 { return .None }
+        if p.len() > 1u64 && p.byte(0) == '0' { return .None }
+        let v: u64 = try {
+            std.num.parse_u64(p)?
+        } catch {
+            _ => return .None,
+        }
+        if v > 255u64 { return .None }
+        out = (out << 8u8) | v.to_u32()
+    }
+    .Some(out)
+}
+
+/// Parses a validated config listener (`IP:port`) into Blood's IPv4 address + port pair.
+priv fn server_addr(addr: str) -> Result<(u32, u16), str> {
+    let colon: u64 = std.text.find_byte_in(addr, 0u64, addr.len, 58u8)
+    if colon >= addr.len { return .Err("invalid listener address: $addr") }
+    let host: str = addr[0..colon]
+    let port_text: str = addr[colon + 1u64..addr.len]
+    let ip: u32 = match parse_ipv4_host(host) {
+        .Some(v) => v,
+        .None => return .Err("Blood backend requires an IPv4 loopback listener address, got: $addr"),
+    }
+    if (ip >> 24u32) != 127u32 { return .Err("listener must be loopback: $addr") }
+    let port: u64 = try {
+        std.num.parse_u64(port_text)?
+    } catch {
+        _ => return .Err("invalid listener port: $addr"),
+    }
+    if port > 65535u64 { return .Err("invalid listener port: $addr") }
+    .Ok((ip, port.to_u16()))
+}
+
+priv fn server_options(addr: u32) -> http.ServeOptions {
+    http.ServeOptions {
+        addr,
+        config: http.Config {
+            max_body: MAX_JPEG_BYTES,
+            idle_ms: 60_000u64,
+            write_ms: 60_000u64,
+        },
+        max_conns: 0u64,
+        tick_ms: .Some(50u64),
+        drain_ms: 5000u64,
+    }
+}
+
+priv fn run_server(
+    port: u16,
+    addr: u32,
+    stop: std.sync.Atomic<u32>,
+    state: std.sync.Shared<std.sync.Mutex<AppState>>,
+    data_dir: str,
+    public_origin: str,
+    operator_origin: str,
+    receive_only: bool,
+) -> Result<(), std.sys.IoError>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, sqlite.Sqlite, AwsLc, qr.Qr, std.Unsafe } {
+    let r: Result<(), std.sys.IoError> = try {
+        provide { App(state, data_dir, public_origin, operator_origin, receive_only) } {
+            http.serve_with(port, server_options(addr), { _ => tick(stop) })?
+        }
+        .Ok(())
+    } catch {
+        std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
+        _ => .Err(std.sys.io(.Other { code: 1 }, "route conflict")),
+    }
+    r
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, AwsLc, sqlite.Sqlite, qr.Qr, std.Unsafe } {
+        let cfg: Config = try {
+            load_config()?
+        } catch {
+            LoadError { message } => {
+                std.sys.Stdio.eprintln("booth: $message")
+                return 1
+            },
+        }
+
+        let (listen_addr, listen_port) = match server_addr(cfg.listen_addr) {
+            .Ok(v) => v,
+            .Err(message) => {
+                std.sys.Stdio.eprintln("booth: $message")
+                return 1
+            },
+        }
+        let opened: Result<sqlite.Db, str> = try {
+            let db: sqlite.Db = provide { std.mem.Arena } { store_open(cfg.data_dir.clone())? }
+            if !cfg.receive_only {
+                try { print_init(db)? } catch { _ => { sqlite.Db.close(move db); std.sys.Stdio.eprintln("print initialization failed"); return 1 } }
+            }
+            .Ok(db)
+        } catch {
+            sqlite.Error { code, message } => .Err("database: ${message} (${code})"),
+            std.sys.IoError { kind, path } => .Err("data directory ${path}: ${kind.message()}"),
+            _ => .Err("database initialization failed"),
+        }
+        let db: sqlite.Db = match opened {
+            .Ok(v) => v,
+            .Err(message) => {
+                std.sys.Stdio.eprintln("booth: $message")
+                return 1
+            },
+        }
+
+        let operator_origin: str = cfg.operator_origin.clone()
+        let auth: Auth = Auth.new(cfg.operator_password.clone(), cfg.staff_password.clone(), operator_origin.clone())
+        let state = std.sync.Shared.new_mutex<AppState>(AppState {
+            db,
+            auth,
+        })
+
+        let signals: std.sys.SignalWatcher = try { std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])? } catch {
+            _ => {
+                std.sys.Stdio.eprintln("booth: cannot watch signals")
+                std.sync.Shared.release_mutex_with<AppState>(move state, |move st: AppState| {
+                    sqlite.Db.close(move st.db)
+                })
+                return 1
+            },
+        }
+        defer signals.close() ?? ()
+
+        let stop: std.sync.Atomic<u32> = std.sync.Atomic.new<u32>(0u32)
+        let data_dir: str = cfg.data_dir.clone()
+        let public_origin: str = cfg.public_origin.clone()
+        let receive_only: bool = cfg.receive_only
+        let exit_code: u8 = 0u8
+
+        scope {
+            let server_state = state.share()
+            defer std.sync.Shared.release_mutex_with<AppState>(move server_state, |move st: AppState| { sqlite.Db.close(move st.db) })
+            let server = fork {
+                run_server(listen_port, listen_addr, stop, server_state, data_dir.clone(), public_origin.clone(), operator_origin.clone(), receive_only)
+            }
+            let running: bool = true
+            while running {
+                let got: Option<std.sys.Signal> = try {
+                    std.sys.Signals.wait(signals, .Some(200_000_000u64))?
+                } catch {
+                    _ => .None,
+                }
+                if got is .Some(_) { running = false }
+                if std.tasks.Task.is_finished(server) { running = false }
+            }
+            std.sync.Atomic.store(stop, 1u32, std.sync.Ordering.Release)
+            let result: Result<(), std.sys.IoError> = std.tasks.Task.join_ok(move server)
+            if result is .Err(e) {
+                let std.sys.IoError { kind, path } = e
+                std.sys.Stdio.eprintln("booth: listener ${path}: ${kind.message()}")
+                exit_code = 1u8
+            }
+        }
+        std.sync.Shared.release_mutex_with<AppState>(move state, |move st: AppState| {
+            sqlite.Db.close(move st.db)
+        })
+        exit_code
+    }
+}

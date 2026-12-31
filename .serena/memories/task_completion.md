@@ -1,0 +1,1 @@
+npm test for backend; npm run build checks Svelte and both bundles; npm run test:e2e exercises the built app and preview.

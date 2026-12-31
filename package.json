@@ -5,11 +5,12 @@
     "node": ">=24"
   },
   "scripts": {
-    "dev": "npm run build && npm start",
+    "dev": "node web/scripts/run.mjs dev",
     "preview": "npm --prefix web run dev",
-    "build": "npm --prefix web run build",
-    "start": "go -C backend run ./cmd/booth",
-    "test": "go -C backend test ./internal/session ./internal/httpapp ./internal/printrequests",
+    "build": "npm --prefix web run build && npm run build:backend",
+    "build:backend": "pwsh -NoProfile -File backend/build.ps1",
+    "start": "node web/scripts/run.mjs start",
+    "test": "pwsh -NoProfile -File backend/build.ps1 test",
     "test:e2e": "npm run build && playwright test --config web/playwright.e2e.config.ts && playwright test --config web/playwright.preview.config.ts"
   },
   "devDependencies": {

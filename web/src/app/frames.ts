@@ -8,8 +8,8 @@ import night from '../assets/pixel/frames/navy-four-strip.png'
 type Slot = { x: number; y: number; w: number; h: number; radius?: number }
 export type PhotoFrame = { id: string; name: string; src: string; width: number; height: number; slots: readonly Slot[] }
 
-function frame(id: string, name: string, src: string, width: number, height: number, boxes: readonly (readonly [number, number, number, number, number?])[]): PhotoFrame {
-  return { id, name, src, width, height, slots: boxes.map(([x, y, w, h, r]) => ({ x: x / width, y: y / height, w: w / width, h: h / height, radius: r && r / width })) }
+function frame(id: string, name: string, src: string | { src: string }, width: number, height: number, boxes: readonly (readonly [number, number, number, number, number?])[]): PhotoFrame {
+  return { id, name, src: typeof src === 'string' ? src : src.src, width, height, slots: boxes.map(([x, y, w, h, r]) => ({ x: x / width, y: y / height, w: w / width, h: h / height, radius: r && r / width })) }
 }
 
 // Slot art and geometry from the original RBS frame catalogue.

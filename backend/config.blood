@@ -1,0 +1,525 @@
+namespace booth;
+
+// CLI: -data, -listen, -operator-origin, -public-origin, -receive-only.
+// Project .env overrides inherited passwords; local mode requires a loopback public origin.
+
+pub struct Config {
+    pub data_dir: str,
+    pub listen_addr: str,
+    pub operator_origin: str,
+    pub public_origin: str,
+    pub receive_only: bool,
+    pub operator_password: str,
+    pub staff_password: str,
+}
+
+@derive(std.Eq)
+pub struct LoadError {
+    pub message: str,
+}
+
+impl std.Show for LoadError {
+    fn show(x: Self, mut s: str) {
+        s.push(x.message)
+    }
+}
+
+priv fn cfg_error(message: str) -> LoadError {
+    LoadError { message: message.clone() }
+}
+
+priv fn cfg_io_failure(prefix: str, kind: std.sys.IoKind, path: str) -> LoadError {
+    let detail: str = kind.message()
+    if path.len > 0u64 {
+        LoadError { message: "${prefix}: ${path}: ${detail}" }
+    } else {
+        LoadError { message: "${prefix}: ${detail}" }
+    }
+}
+
+/// Loads and validates server configuration from CLI flags, project `.env`, inherited env,
+/// and the host filesystem. Needs std.sys.Env and std.sys.Fs (provided by std.sys.Host).
+pub fn load_config() -> Config needs { std.sys.Env, std.sys.Fs } fails { LoadError } {
+    let cwd: str = std.sys.Fs.resolve(".") catch {
+        std.sys.IoError { kind, path } => fail cfg_error(cfg_io_failure("working directory", kind, path).message),
+    }
+    let args: Vec<str> = std.os.args()
+    cfg_load_at(cwd, args.view_of())?
+}
+
+priv fn cfg_load_at(cwd: str, args: [str]) -> Config needs { std.sys.Env, std.sys.Fs } fails { LoadError } {
+    let data_flag: str = "rbs-data"
+    let listen_flag: str = "127.0.0.1:8888"
+    let operator_flag: str = "http://127.0.0.1:3000"
+    let public_flag: str = ""
+    let receive_flag: bool = false
+
+    let i: u64 = 0u64
+    let n: u64 = args.len()
+    while i < n {
+        let arg: str = args[i]
+        if arg.len == 0u64 || arg.byte(0) != '-' || arg.len == 1u64 {
+            break
+        }
+        if arg == "--" {
+            break
+        }
+        let start: u64 = if arg.starts_with("--") { 2u64 } else { 1u64 }
+        let rest: str = arg[start..arg.len].clone()
+        let eq: u64 = std.text.find(rest, "=") catch { std.NotFound {} => rest.len }
+        let has_value: bool = eq < rest.len
+        let name: str = rest[0..eq].clone()
+        let value: str = if has_value { rest[eq + 1u64..rest.len].clone() } else { "" }
+
+        if name == "data" || name == "listen" || name == "operator-origin" || name == "public-origin" {
+            let v: str = if has_value {
+                value
+            } else {
+                if i + 1u64 >= n {
+                    fail cfg_error("flag needs an argument: -${name}")
+                }
+                i += 1u64
+                args[i].clone()
+            }
+            if name == "data" { data_flag = v }
+            else if name == "listen" { listen_flag = v }
+            else if name == "operator-origin" { operator_flag = v }
+            else { public_flag = v }
+        } else if name == "receive-only" {
+            if has_value {
+                if cfg_parse_bool(value) is Option.Some(b) {
+                    receive_flag = b
+                } else {
+                    fail cfg_error("invalid boolean value \"$value\" for -receive-only")
+                }
+            } else {
+                receive_flag = true
+            }
+        } else if name == "h" || name == "help" {
+            fail cfg_error("flag: help requested")
+        } else {
+            fail cfg_error("flag provided but not defined: -${name}")
+        }
+        i += 1u64
+    }
+
+    let public_origin: str = if public_flag.len == 0u64 {
+        operator_flag.clone()
+    } else {
+        public_flag
+    }
+    let loopback = cfg_check_public_origin(public_origin)?
+    let _ = cfg_check_public_origin(operator_flag)?
+    if !cfg_valid_listener(listen_flag) {
+        fail cfg_error("listener must use an explicit loopback IP and port")
+    }
+
+    let file_secrets: CfgDotEnvSecrets = cfg_read_dotenv(cwd)?
+    let operator_password: str = cfg_effective_password(file_secrets.operator, "RBS_OPERATOR_PASSWORD")
+    let staff_password: str = cfg_effective_password(file_secrets.staff, "RBS_STAFF_PASSWORD")
+    if !receive_flag && file_secrets.local_mode && loopback {
+        if operator_password.len < 8u64 || staff_password.len < 8u64 {
+            fail cfg_error("local mode requires RBS_OPERATOR_PASSWORD and RBS_STAFF_PASSWORD, each at least 8 bytes")
+        }
+    } else if !receive_flag && (operator_password.len < 12u64 || staff_password.len < 12u64 || operator_password == staff_password) {
+        fail cfg_error("set distinct RBS_OPERATOR_PASSWORD and RBS_STAFF_PASSWORD, each at least 12 bytes")
+    }
+
+    let data_abs: str = cfg_abs_path(cwd, data_flag)
+    cfg_ensure_private_dir(data_abs)?
+    let data_dir: str = std.sys.Fs.resolve(data_abs) catch {
+        std.sys.IoError { kind, path } => fail cfg_error(cfg_io_failure("data directory", kind, path).message),
+    }
+
+    Config {
+        data_dir,
+        listen_addr: listen_flag,
+        operator_origin: operator_flag,
+        public_origin,
+        receive_only: receive_flag,
+        operator_password,
+        staff_password,
+    }
+}
+
+priv fn cfg_parse_bool(v: str) -> Option<bool> {
+    if v == "1" || v == "t" || v == "T" || v == "true" || v == "TRUE" || v == "True" {
+        return Option.Some(true)
+    }
+    if v == "0" || v == "f" || v == "F" || v == "false" || v == "FALSE" || v == "False" {
+        return Option.Some(false)
+    }
+    Option.None
+}
+
+priv fn cfg_parse_port(s: str) -> Option<u16> {
+    if s.len == 0u64 {
+        return Option.None
+    }
+    let value: u64 = 0u64
+    for k in 0u64..s.len {
+        let c: u8 = s.byte(k)
+        if c < '0' || c > '9' {
+            return Option.None
+        }
+        value = value * 10u64 + (c - '0').to_u64()
+    }
+    if value > 65535u64 {
+        return Option.None
+    }
+    Option.Some(value.to_u16())
+}
+
+priv fn cfg_ip_is_loopback(ip: std.sys.IpAddr) -> bool {
+    match ip {
+        .V4(v4) => {
+            let octets: [u8; 4] = v4.octets()
+            octets[0] == 127u8
+        },
+        .V6(v6) => {
+            if v6 == std.sys.Ipv6Addr.LOCALHOST {
+                return true
+            }
+            let o: [u8; 16] = v6.octets()
+            for k in 0u64..10u64 {
+                if o[k] != 0u8 { return false }
+            }
+            o[10] == 0xffu8 && o[11] == 0xffu8 && o[12] == 127u8
+        },
+    }
+}
+
+priv fn cfg_host_is_loopback(host: str) -> bool {
+    let ip: std.sys.IpAddr = std.sys.IpAddr.parse(host) catch { std.Malformed { .. } => return false }
+    cfg_ip_is_loopback(ip)
+}
+
+priv fn cfg_valid_host_chars(host: str) -> bool {
+    if host.len == 0u64 { return false }
+    for k in 0u64..host.len {
+        let c: u8 = host.byte(k)
+        let ok: bool = (c >= 'a' && c <= 'z')
+            || (c >= 'A' && c <= 'Z')
+            || (c >= '0' && c <= '9')
+            || c == '-' || c == '.' || c == '_'
+            || c >= 0x80u8
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn cfg_valid_listener(addr: str) -> bool {
+    let host: str = ""
+    let port_text: str = ""
+    if addr.len == 0u64 { return false }
+    if addr.byte(0) == '[' {
+        let close: u64 = std.text.find(addr, "]") catch { std.NotFound {} => return false }
+        if close + 1u64 >= addr.len || addr.byte(close + 1u64) != ':' {
+            return false
+        }
+        host = addr[1u64..close].clone()
+        port_text = addr[close + 2u64..addr.len].clone()
+        let parsed: std.sys.IpAddr = std.sys.IpAddr.parse(host) catch { std.Malformed { .. } => return false }
+        if !(parsed is .V6) || !cfg_ip_is_loopback(parsed) {
+            return false
+        }
+    } else {
+        let colon: u64 = std.text.find(addr, ":") catch { std.NotFound {} => return false }
+        host = addr[0u64..colon].clone()
+        port_text = addr[colon + 1u64..addr.len].clone()
+        if port_text.contains(":") || host.contains("[") || host.contains("]") {
+            return false
+        }
+        if !cfg_valid_host_chars(host) || !cfg_host_is_loopback(host) {
+            return false
+        }
+    }
+    cfg_parse_port(port_text) is Option.Some(_)
+}
+
+priv fn cfg_check_public_origin(origin: str) -> bool fails { LoadError } {
+    let bad = "public origin must be HTTPS (or loopback HTTP for testing), with no path"
+    if origin.len > 300u64 {
+        fail cfg_error(bad)
+    }
+    let scheme: str = ""
+    let rest: str = ""
+    if origin.starts_with("https://") {
+        scheme = "https"
+        rest = origin[8u64..origin.len].clone()
+    } else if origin.starts_with("http://") {
+        scheme = "http"
+        rest = origin[7u64..origin.len].clone()
+    } else {
+        fail cfg_error(bad)
+    }
+    if rest.len == 0u64 || rest.contains("/") || rest.contains("?") || rest.contains("#") || rest.contains("@") {
+        fail cfg_error(bad)
+    }
+
+    let host: str = ""
+    let port_text: str = ""
+    let has_port: bool = false
+    if rest.byte(0) == '[' {
+        let close: u64 = std.text.find(rest, "]") catch { std.NotFound {} => fail cfg_error(bad) }
+        host = rest[1u64..close].clone()
+        if close + 1u64 == rest.len {
+            has_port = false
+        } else if rest.byte(close + 1u64) == ':' {
+            has_port = true
+            port_text = rest[close + 2u64..rest.len].clone()
+        } else {
+            fail cfg_error(bad)
+        }
+        let parsed: std.sys.IpAddr = std.sys.IpAddr.parse(host) catch { std.Malformed { .. } => fail cfg_error(bad) }
+        if !(parsed is .V6) {
+            fail cfg_error(bad)
+        }
+    } else {
+        let colon: u64 = std.text.find(rest, ":") catch { std.NotFound {} => rest.len }
+        if colon < rest.len {
+            has_port = true
+            host = rest[0u64..colon].clone()
+            port_text = rest[colon + 1u64..rest.len].clone()
+            if port_text.contains(":") {
+                fail cfg_error(bad)
+            }
+        } else {
+            host = rest.clone()
+        }
+        if !cfg_valid_host_chars(host) {
+            fail cfg_error(bad)
+        }
+    }
+    if has_port && cfg_parse_port(port_text) is Option.None {
+        fail cfg_error(bad)
+    }
+    let loopback = host == "localhost" || cfg_host_is_loopback(host)
+    if scheme == "http" && !loopback {
+        fail cfg_error(bad)
+    }
+    if has_port && ((scheme == "https" && port_text == "443") || (scheme == "http" && port_text == "80")) {
+        fail cfg_error("omit the default port from public origin")
+    }
+    if rest != std.text.ascii_lower_str(rest) {
+        fail cfg_error("public origin host must be lowercase")
+    }
+    loopback
+}
+
+priv struct CfgDotEnvSecrets {
+    operator: Option<str>,
+    staff: Option<str>,
+    local_mode: bool = false,
+}
+
+priv fn cfg_read_dotenv(cwd: str) -> CfgDotEnvSecrets needs { std.sys.Fs } fails { LoadError } {
+    let env_path: Option<str> = cfg_find_dotenv(cwd)?
+    let path: str = match env_path {
+        .Some(p) => p,
+        .None => return CfgDotEnvSecrets { operator: Option.None, staff: Option.None },
+    }
+    let text: str = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, path: p } => fail cfg_error(cfg_io_failure("read .env", kind, p).message),
+        std.Malformed { .. } => fail cfg_error(".env is not valid UTF-8"),
+    }
+    cfg_parse_dotenv(text)
+}
+
+priv fn cfg_find_dotenv(start: str) -> Option<str> needs { std.sys.Fs } fails { LoadError } {
+    let flavor: std.path.PathFlavor = std.path.host_flavor()
+    let cur: str = start.clone()
+    loop {
+        let candidate: str = std.path.join_in(flavor, cur, ".env")
+        let present: bool = std.sys.Fs.exists(candidate) catch {
+            std.sys.IoError { kind, path } => fail cfg_error(cfg_io_failure("read .env", kind, path).message),
+        }
+        if present {
+            return Option.Some(candidate)
+        }
+        let marker: str = std.path.join_in(flavor, cur, ".git")
+        let at_root: bool = std.sys.Fs.exists(marker) catch {
+            std.sys.IoError { kind, path } => fail cfg_error(cfg_io_failure("read .env", kind, path).message),
+        }
+        if at_root {
+            break
+        }
+        let parent: Option<str> = try {
+            Option.Some(std.path.parent_in(flavor, cur)?)
+        } catch {
+            std.NotFound {} => Option.None,
+        }
+        if parent is .Some(p) {
+            if p == cur {
+                break
+            }
+            cur = p
+        } else {
+            break
+        }
+    }
+    Option.None
+}
+
+priv fn cfg_parse_dotenv(text: str) -> CfgDotEnvSecrets {
+    let op: Option<str> = Option.None
+    let staff: Option<str> = Option.None
+    let local_mode = false
+    for raw_line in text.lines() {
+        let line: str = raw_line.trim()
+        if line.len == 0u64 || line.byte(0u64) == '#' {
+            continue
+        }
+        let body: str = line
+        if body.starts_with("export ") || body.starts_with("export\t") {
+            body = body[7u64..body.len].trim()
+        }
+        let eq: u64 = std.text.find(body, "=") catch { std.NotFound {} => continue }
+        let key: str = body[0u64..eq].trim()
+        if key != "RBS_OPERATOR_PASSWORD" && key != "RBS_STAFF_PASSWORD" && key != "RBS_LOCAL_MODE" {
+            continue
+        }
+        let raw_value: str = body[eq + 1u64..body.len].trim()
+        let value: str = cfg_parse_dotenv_value(raw_value)
+        if key == "RBS_LOCAL_MODE" {
+            local_mode = value == "true"
+        } else if key == "RBS_OPERATOR_PASSWORD" {
+            op = Option.Some(value)
+        } else {
+            staff = Option.Some(value)
+        }
+    }
+    CfgDotEnvSecrets { operator: op, staff, local_mode }
+}
+
+priv fn cfg_utf8_len(b: u8) -> u64 {
+    if b < 0x80u8 { 1u64 }
+    else if b < 0xe0u8 { 2u64 }
+    else if b < 0xf0u8 { 3u64 }
+    else { 4u64 }
+}
+
+priv fn cfg_parse_dotenv_value(raw: str) -> str {
+    if raw.len == 0u64 {
+        return ""
+    }
+    let first: u8 = raw.byte(0u64)
+    if first == '\'' {
+        let k: u64 = 1u64
+        while k < raw.len {
+            if raw.byte(k) == '\'' {
+                return raw[1u64..k].clone()
+            }
+            k += 1u64
+        }
+        return raw[1u64..raw.len].clone()
+    }
+    if first == '"' {
+        let out: str = ""
+        let k: u64 = 1u64
+        while k < raw.len {
+            let c: u8 = raw.byte(k)
+            if c == '"' {
+                break
+            }
+            if c == '\\' && k + 1u64 < raw.len {
+                let e: u8 = raw.byte(k + 1u64)
+                if e == 'n' { out.push("\n"); k += 2u64; continue }
+                if e == 'r' { out.push("\r"); k += 2u64; continue }
+                if e == 't' { out.push("\t"); k += 2u64; continue }
+                if e == '"' || e == '\\' || e == '\'' {
+                    out.push(raw[k + 1u64..k + 2u64].clone())
+                    k += 2u64
+                    continue
+                }
+                out.push("\\")
+                out.push(raw[k + 1u64..k + 2u64].clone())
+                k += 2u64
+                continue
+            }
+            let len: u64 = cfg_utf8_len(c)
+            let take: u64 = if k + len <= raw.len { len } else { 1u64 }
+            out.push(raw[k..k + take].clone())
+            k += take
+        }
+        return out
+    }
+    let end: u64 = raw.len
+    let k: u64 = 0u64
+    while k < raw.len {
+        if raw.byte(k) == '#' && (k == 0u64 || raw.byte(k - 1u64) == ' ' || raw.byte(k - 1u64) == '\t') {
+            end = k
+            break
+        }
+        k += 1u64
+    }
+    raw[0u64..end].trim()
+}
+
+priv fn cfg_effective_password(file_value: Option<str>, env_name: str) -> str needs { std.sys.Env } {
+    if file_value is .Some(v) {
+        return v.clone()
+    }
+    std.sys.Env.var(env_name) ?? ""
+}
+
+priv fn cfg_abs_path(cwd: str, p: str) -> str {
+    let flavor: std.path.PathFlavor = std.path.host_flavor()
+    if std.path.is_abs_in(flavor, p) {
+        return std.path.normalize_in(flavor, p)
+    }
+    std.path.normalize_in(flavor, std.path.join_in(flavor, cwd, p))
+}
+
+priv fn cfg_ensure_private_dir(path: str) needs { std.sys.Fs } fails { LoadError } {
+    let flavor: std.path.PathFlavor = std.path.host_flavor()
+    let missing: Vec<str> = Vec.new()
+    let cur: str = path.clone()
+    loop {
+        let present: Option<std.sys.Stat> = try {
+            Option.Some(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(cur))?)
+        } catch {
+            std.sys.IoError { kind: .NotFound, .. } => Option.None,
+            std.sys.IoError { kind, path: p } => fail cfg_error(cfg_io_failure("data directory", kind, p).message),
+        }
+        if present is .Some(st) {
+            if !(st.kind is std.sys.FileKind.Dir) {
+                fail cfg_error("data must be a directory: $cur")
+            }
+            break
+        }
+        missing.push(cur.clone())
+        let parent: Option<str> = try {
+            Option.Some(std.path.parent_in(flavor, cur)?)
+        } catch {
+            std.NotFound {} => Option.None,
+        }
+        if parent is .Some(p) {
+            if p == cur {
+                break
+            }
+            cur = p
+        } else {
+            break
+        }
+    }
+    let k: u64 = missing.len()
+    while k > 0u64 {
+        k = k - 1u64
+        let dir: str = missing[k].clone()
+        try {
+            std.sys.Fs.create_dir_mode(dir, 448u32)?
+        } catch {
+            std.sys.IoError { kind: .Exists, .. } => {
+                let st: std.sys.Stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(dir)) catch {
+                    std.sys.IoError { kind, path: p } => fail cfg_error(cfg_io_failure("data directory", kind, p).message),
+                }
+                if !(st.kind is std.sys.FileKind.Dir) {
+                    fail cfg_error("data must be a directory: $dir")
+                }
+            },
+            std.sys.IoError { kind, path: p } => fail cfg_error(cfg_io_failure("create data directory", kind, p).message),
+        }
+    }
+}
+

@@ -11,7 +11,8 @@ export default defineConfig({
   use: { baseURL, browserName: 'chromium' },
   webServer: {
     cwd: fileURLToPath(new URL('.', import.meta.url)),
-    command: `npm run dev -- --host 127.0.0.1 --port ${port} --strictPort`,
+    command: 'node dist-astro/server/entry.mjs',
+    env: { HOST: '127.0.0.1', PORT: String(port), RBS_OPERATOR_ORIGIN: baseURL, RBS_PUBLIC_ORIGIN: baseURL },
     url: baseURL + '/preview/',
     reuseExistingServer: false,
   },

@@ -1,0 +1,489 @@
+namespace booth
+
+priv const SESSION_SCHEMA: [str; 7] = [
+    "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, state TEXT NOT NULL DEFAULT 'empty' CHECK(state IN ('empty','staging','ready')), digest TEXT, token TEXT UNIQUE, issued_at INTEGER, CHECK ((state = 'empty') = (digest IS NULL)), CHECK (token IS NULL OR issued_at IS NOT NULL))",
+    "CREATE TABLE IF NOT EXISTS drafts (id TEXT PRIMARY KEY REFERENCES sessions(id), slots INTEGER NOT NULL CHECK(slots IN (2,3,4,6)), invite TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, claimed TEXT CHECK(claimed IN ('phone','pc')), device TEXT, cancelled INTEGER NOT NULL DEFAULT 0)",
+    "CREATE TABLE IF NOT EXISTS draft_frames (draft_id TEXT PRIMARY KEY REFERENCES drafts(id), frame_id TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS capture_settings (singleton INTEGER PRIMARY KEY CHECK(singleton=1), short INTEGER NOT NULL CHECK(short IN (0,1)))",
+    "CREATE TABLE IF NOT EXISTS draft_capture (draft_id TEXT PRIMARY KEY REFERENCES drafts(id), total INTEGER NOT NULL, epoch INTEGER NOT NULL DEFAULT 1)",
+    "CREATE TABLE IF NOT EXISTS draft_replacements (draft_id TEXT NOT NULL REFERENCES drafts(id), operation TEXT NOT NULL, idx INTEGER NOT NULL, prior BLOB NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(draft_id, operation))",
+    "CREATE TABLE IF NOT EXISTS draft_sources (draft_id TEXT NOT NULL REFERENCES drafts(id), idx INTEGER NOT NULL, jpeg BLOB NOT NULL, PRIMARY KEY(draft_id, idx))",
+]
+
+priv const TINY_JPEG_B64: str = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAAIAAgBAREA/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oACAEBAAA/AJbWL/hC/A02pRLtvpcW1l8uf3zg4b7pHygM+CMHbjvX/9k="
+
+priv fn jpeg(variant: u8) -> Vec<u8> fails { std.Malformed } {
+    let base = std.enc.base64_decode_vec(TINY_JPEG_B64, .Standard)?
+    let out: Vec<u8> = Vec.with_capacity(base.len() + 6u64)
+    out.push_byte(0xffu8)
+    out.push_byte(0xd8u8)
+    out.push_byte(0xffu8)
+    out.push_byte(0xfeu8)
+    out.push_byte(0x00u8)
+    out.push_byte(0x04u8)
+    out.push_byte(0x00u8)
+    out.push_byte(variant)
+    out.push_bytes(base.view_of()[2u64..base.len()])
+    out
+}
+
+priv fn init_queue(dir: str) -> sqlite.Db needs { std.mem.Arena, std.sys.Fs, sqlite.Sqlite } fails { sqlite.Error, PrintError } {
+    let db = sqlite.Db.open(std.path.join(dir, "booth.sqlite"))?
+    errdefer sqlite.Db.close(move db)
+    for stmt in SESSION_SCHEMA {
+        let _ = db.execute(stmt, [])?
+    }
+    print_init(db)?
+    print_set_accepting(db, true)?
+    db
+}
+
+priv fn issue(db: sqlite.Db, dir: str, token: str) -> (str, str) needs { std.sys.Clock, std.sys.Fs, sqlite.Sqlite } fails { sqlite.Error, std.sys.IoError, std.Malformed } {
+    let data = jpeg(11)?
+    let digest = print_digest(data.view_of())
+    let id = "session-${token}"
+    let issued = std.time.wall_ns()
+    let _ = db.execute("INSERT INTO sessions(id,state,digest,token,issued_at) VALUES (?,?,?,?,?)", [
+        sqlite.Value.Text(id.clone()),
+        sqlite.Value.Text("ready"),
+        sqlite.Value.Text(digest),
+        sqlite.Value.Text(token.clone()),
+        sqlite.Value.Integer(issued),
+    ])?
+    std.sys.Fs.write(std.path.join(dir, "${id}.jpg"), data)?
+    (id, token.clone())
+}
+
+priv fn add_ok(db: sqlite.Db, dir: str, token: str, data: Option<Vec<u8>>) -> PrintRequest needs { std.sys.Clock, std.sys.Fs, std.sys.Random, sqlite.Sqlite } fails { PrintError } {
+    let (created, fresh) = print_add(db, dir, token, data)?
+    assert fresh
+    created
+}
+
+priv fn add_err(db: sqlite.Db, dir: str, token: str, data: Option<Vec<u8>>) -> Option<PrintError> needs { std.sys.Clock, std.sys.Fs, std.sys.Random, sqlite.Sqlite } {
+    try {
+        let _ = print_add(db, dir, token, data)?
+        Option<PrintError>.None
+    } catch {
+        e => Option<PrintError>.Some(e),
+    }
+}
+
+priv fn confirm_err(db: sqlite.Db, dir: str, p: PrintPayment) -> Option<PrintError> needs { std.sys.Clock, std.sys.Fs, sqlite.Sqlite } {
+    try {
+        let _ = print_confirm(db, dir, p)?
+        Option<PrintError>.None
+    } catch {
+        e => Option<PrintError>.Some(e),
+    }
+}
+
+priv fn build_request(method: str, target: str, headers: str, body: Vec<u8>) -> http.Request fails { std.Malformed } {
+    let rx = std.bytes.Bytes.with_capacity(512u64 + target.len() + headers.len() + body.len())
+    rx.push_str(method)
+    rx.push_byte(' ')
+    rx.push_str(target)
+    rx.push_str(" HTTP/1.1\r\nHost: localhost\r\n")
+    if headers.len() > 0u64 {
+        rx.push_str(headers)
+    }
+    if body.len() > 0u64 {
+        rx.push_str("Content-Length: ")
+        rx.push_u64(body.len())
+        rx.push_str("\r\n")
+    }
+    rx.push_str("\r\n")
+    if body.len() > 0u64 {
+        rx.push_bytes(body.view_of())
+    }
+    let scan: u64 = 0u64
+    let parsed = http.next_request(rx.view_of(), mut scan, u64.MAX)
+    match parsed {
+        http.Parsed.Whole { req: wire } => http.Request.from_wire(wire, move rx),
+        _ => fail std.Malformed { at: 0u64 },
+    }
+}
+
+priv fn print_response_text(move res: http.Response) -> str {
+    let http.Response { body, .. } = move res
+    match body {
+        http.Body.Text(s) => s,
+        _ => "",
+    }
+}
+
+priv fn response_bytes(move res: http.Response) -> Vec<u8> {
+    let http.Response { body, .. } = move res
+    match body {
+        http.Body.Bytes(b) => b,
+        _ => Vec.new(),
+    }
+}
+
+test "print gate receipts and delivery" {
+    provide { std.sys.Host, std.mem.Arena, sqlite.Sqlite } {
+    let tmp = std.test.TempDir.with_prefix("print-gate")?
+    defer tmp.close_quiet()
+    let dir = tmp.path()
+    let db = init_queue(dir)?
+    defer sqlite.Db.close(move db)
+    let (id, token) = issue(db, dir, "alpha")?
+    let r = add_ok(db, dir, token, Option<Vec<u8>>.None)?
+    print_set_accepting(db, false)?
+    print_init(db)?
+    assert !print_accepting(db)?
+    let rejected = add_err(db, dir, token, Option<Vec<u8>>.Some(jpeg(42)?))
+    assert rejected == Option<PrintError>.Some(PrintError.Conflict)
+    let delivered_unpaid = try {
+        print_deliver(db, r.id.clone())?
+        false
+    } catch {
+        e => e == PrintError.Conflict,
+    }
+    assert delivered_unpaid
+    let payment = PrintPayment {
+        confirmation_id: "batch-1",
+        session_id: id.clone(),
+        request_ids: [r.id.clone()],
+        method: "transfer",
+        amount_vnd: 30000,
+    }
+    let _ = print_confirm(db, dir, payment)?
+    print_deliver(db, r.id.clone())?
+    print_deliver(db, r.id.clone())?
+    let staff = print_for_staff(db)?
+    assert staff.len() == 1u64
+    let first = staff[0].clone()
+    assert first.session_id == id
+    assert first.delivered_at.len() > 0u64
+    let paid = match first.payment {
+        .Some(p) => p.amount_vnd == 30000 && p.method == "transfer" && p.confirmation_id == "batch-1",
+        .None => false,
+    }
+    assert paid
+    let guest = print_for_guest(db, dir, token)?
+    assert guest.len() == 1u64
+    let seen = guest[0].clone()
+    assert seen.payment is .None
+    assert seen.delivered_at == "" && seen.session_id == "" && seen.status == "approved"
+    }
+}
+
+test "fresh print queue starts paused" {
+    provide { std.sys.Host, std.mem.Arena, sqlite.Sqlite } {
+    let tmp = std.test.TempDir.with_prefix("print-fresh")?
+    defer tmp.close_quiet()
+    let dir = tmp.path()
+    let db = sqlite.Db.open(std.path.join(dir, "booth.sqlite"))?
+    defer sqlite.Db.close(move db)
+    for stmt in SESSION_SCHEMA {
+        let _ = db.execute(stmt, [])?
+    }
+    print_init(db)?
+    assert !print_accepting(db)?
+    }
+}
+
+test "print create versions and retry discarded request" {
+    provide { std.sys.Host, std.mem.Arena, sqlite.Sqlite } {
+    let tmp = std.test.TempDir.with_prefix("print-version")?
+    defer tmp.close_quiet()
+    let dir = tmp.path()
+    let db = init_queue(dir)?
+    defer sqlite.Db.close(move db)
+    let (_, token) = issue(db, dir, "beta")?
+    let a = add_ok(db, dir, token, Option<Vec<u8>>.None)?
+    let data = jpeg(99)?
+    let b = add_ok(db, dir, token, Option<Vec<u8>>.Some(data.clone()))?
+    assert a.id != b.id && a.kind == "original" && b.kind == "sticker"
+    let (again, fresh) = print_add(db, dir, token, Option<Vec<u8>>.Some(data.clone()))?
+    assert !fresh && again.id == b.id
+    print_discard(db, b.id.clone())?
+    print_init(db)?
+    let (retry, retry_fresh) = print_add(db, dir, token, Option<Vec<u8>>.Some(data))?
+    assert !retry_fresh && retry.id == b.id && retry.status == "discarded"
+    let list = print_for_guest(db, dir, token)?
+    assert list.len() == 2u64
+    }
+}
+
+test "print guest request scope" {
+    provide { std.sys.Host, std.mem.Arena, sqlite.Sqlite } {
+    let tmp = std.test.TempDir.with_prefix("print-scope")?
+    defer tmp.close_quiet()
+    let dir = tmp.path()
+    let db = init_queue(dir)?
+    defer sqlite.Db.close(move db)
+    let (id, token) = issue(db, dir, "gamma")?
+    let (other_id, other_token) = issue(db, dir, "delta")?
+    let r = add_ok(db, dir, token, Option<Vec<u8>>.Some(jpeg(20)?))?
+    let bad = add_err(db, dir, token, Option<Vec<u8>>.Some(std.bytes.of_str("bad")))
+    assert bad == Option<PrintError>.Some(PrintError.InvalidJpeg)
+    let huge: Vec<u8> = Vec.filled(MAX_JPEG_BYTES + 1u64, 0u8)
+    let too_big = add_err(db, dir, token, Option<Vec<u8>>.Some(huge))
+    assert too_big == Option<PrintError>.Some(PrintError.InvalidJpeg)
+    let other_list = print_for_guest(db, dir, other_token.clone())?
+    assert other_list.len() == 0u64
+    let expected = jpeg(11)?
+    let (_, original) = load_asset(db, dir, id.clone())?
+    assert original.view_of() == expected.view_of()
+    let _ = db.execute("UPDATE sessions SET token=NULL WHERE id=?", [sqlite.Value.Text(id)])?
+    assert add_err(db, dir, token.clone(), Option<Vec<u8>>.None) == Option<PrintError>.Some(PrintError.Unavailable)
+    let gone = try {
+        let _ = print_for_guest(db, dir, token.clone())?
+        false
+    } catch {
+        e => e == PrintError.Unavailable,
+    }
+    assert gone
+    let preview_gone = try {
+        let _ = print_preview(db, dir, r.id.clone())?
+        false
+    } catch {
+        e => e == PrintError.Unavailable,
+    }
+    assert preview_gone
+    let expired = print_valid_after() - 1i64
+    let _ = db.execute("UPDATE sessions SET issued_at=? WHERE id=?", [sqlite.Value.Integer(expired), sqlite.Value.Text(other_id)])?
+    assert add_err(db, dir, other_token.clone(), Option<Vec<u8>>.None) == Option<PrintError>.Some(PrintError.Unavailable)
+    let gone2 = try {
+        let _ = print_for_guest(db, dir, other_token)?
+        false
+    } catch {
+        e => e == PrintError.Unavailable,
+    }
+    assert gone2
+    }
+}
+
+test "print confirm selected only" {
+    provide { std.sys.Host, std.mem.Arena, sqlite.Sqlite } {
+    let tmp = std.test.TempDir.with_prefix("print-select")?
+    defer tmp.close_quiet()
+    let dir = tmp.path()
+    let db = init_queue(dir)?
+    defer sqlite.Db.close(move db)
+    let (id, token) = issue(db, dir, "eps")?
+    let a = add_ok(db, dir, token.clone(), Option<Vec<u8>>.None)?
+    let b = add_ok(db, dir, token.clone(), Option<Vec<u8>>.Some(jpeg(50)?))?
+    let c = add_ok(db, dir, token.clone(), Option<Vec<u8>>.Some(jpeg(60)?))?
+    let p1 = PrintPayment {
+        confirmation_id: "payment-a",
+        session_id: id.clone(),
+        request_ids: [b.id.clone(), a.id.clone()],
+        method: "cash",
+        amount_vnd: 20000,
+    }
+    let _ = print_confirm(db, dir, p1)?
+    let p2 = PrintPayment {
+        confirmation_id: "payment-a",
+        session_id: id.clone(),
+        request_ids: [a.id.clone(), b.id.clone()],
+        method: "cash",
+        amount_vnd: 20000,
+    }
+    let _ = print_confirm(db, dir, p2)?
+    let late = add_ok(db, dir, token.clone(), Option<Vec<u8>>.Some(jpeg(70)?))?
+    let list = print_for_guest(db, dir, token.clone())?
+    for r in list {
+        let approve = r.id == a.id || r.id == b.id
+        assert (r.status == "approved") == approve
+    }
+    let p3 = PrintPayment {
+        confirmation_id: "payment-b",
+        session_id: id.clone(),
+        request_ids: [late.id.clone()],
+        method: "transfer",
+        amount_vnd: 10000,
+    }
+    let _ = print_confirm(db, dir, p3)?
+    print_discard(db, c.id.clone())?
+    let (_, original) = load_asset(db, dir, id)?
+    let expected = jpeg(11)?
+    assert original.view_of() == expected.view_of()
+    }
+}
+
+test "print confirm missing original" {
+    provide { std.sys.Host, std.mem.Arena, sqlite.Sqlite } {
+    let tmp = std.test.TempDir.with_prefix("print-missing")?
+    defer tmp.close_quiet()
+    let dir = tmp.path()
+    let db = init_queue(dir)?
+    defer sqlite.Db.close(move db)
+    let (id, token) = issue(db, dir, "zeta")?
+    let a = add_ok(db, dir, token.clone(), Option<Vec<u8>>.None)?
+    let b = add_ok(db, dir, token, Option<Vec<u8>>.Some(jpeg(50)?))?
+    std.sys.Fs.remove(std.path.join(dir, "${id}.jpg"))?
+    let p = PrintPayment {
+        confirmation_id: "test",
+        session_id: id,
+        request_ids: [a.id.clone(), b.id.clone()],
+        method: "cash",
+        amount_vnd: 1000,
+    }
+    assert confirm_err(db, dir, p) == Option<PrintError>.Some(PrintError.Unavailable)
+    let items = print_for_staff(db)?
+    assert items.len() == 2u64
+    for r in items {
+        assert r.status == "waiting"
+    }
+    }
+}
+
+test "print confirm conflicts and idempotent retry" {
+    provide { std.sys.Host, std.mem.Arena, sqlite.Sqlite } {
+    let tmp = std.test.TempDir.with_prefix("print-conflict")?
+    defer tmp.close_quiet()
+    let dir = tmp.path()
+    let db = init_queue(dir)?
+    defer sqlite.Db.close(move db)
+    let (id, token) = issue(db, dir, "eta")?
+    let (_, other_token) = issue(db, dir, "theta")?
+    let a = add_ok(db, dir, token.clone(), Option<Vec<u8>>.None)?
+    let b = add_ok(db, dir, token.clone(), Option<Vec<u8>>.Some(jpeg(12)?))?
+    let foreign = add_ok(db, dir, other_token, Option<Vec<u8>>.None)?
+    let dead = add_ok(db, dir, token, Option<Vec<u8>>.Some(jpeg(13)?))?
+    print_discard(db, dead.id.clone())?
+
+    let dup = PrintPayment { confirmation_id: "x", session_id: id.clone(), request_ids: [a.id.clone(), a.id.clone()], method: "cash", amount_vnd: 1 }
+    assert confirm_err(db, dir, dup) == Option<PrintError>.Some(PrintError.Invalid)
+    let cross = PrintPayment { confirmation_id: "x", session_id: id.clone(), request_ids: [a.id.clone(), foreign.id.clone()], method: "cash", amount_vnd: 1 }
+    assert confirm_err(db, dir, cross) == Option<PrintError>.Some(PrintError.Conflict)
+    let gone = PrintPayment { confirmation_id: "x", session_id: id.clone(), request_ids: [a.id.clone(), dead.id.clone()], method: "cash", amount_vnd: 1 }
+    assert confirm_err(db, dir, gone) == Option<PrintError>.Some(PrintError.Conflict)
+    let zero = PrintPayment { confirmation_id: "x", session_id: id.clone(), request_ids: [a.id.clone()], method: "cash", amount_vnd: 0 }
+    assert confirm_err(db, dir, zero) == Option<PrintError>.Some(PrintError.Invalid)
+    let unnamed = PrintPayment { confirmation_id: "", session_id: id.clone(), request_ids: [a.id.clone()], method: "cash", amount_vnd: 1 }
+    assert confirm_err(db, dir, unnamed) == Option<PrintError>.Some(PrintError.Invalid)
+    let empty = PrintPayment { confirmation_id: "x", session_id: id.clone(), request_ids: Vec.new<str>(), method: "cash", amount_vnd: 1 }
+    assert confirm_err(db, dir, empty) == Option<PrintError>.Some(PrintError.Invalid)
+
+    let first = PrintPayment { confirmation_id: "x", session_id: id.clone(), request_ids: [a.id.clone(), b.id.clone()], method: "transfer", amount_vnd: 20000 }
+    let _ = print_confirm(db, dir, first)?
+    let second = PrintPayment { confirmation_id: "y", session_id: id.clone(), request_ids: [a.id.clone(), b.id.clone()], method: "transfer", amount_vnd: 20000 }
+    assert confirm_err(db, dir, second) == Option<PrintError>.Some(PrintError.Conflict)
+    let retry = PrintPayment { confirmation_id: "z", session_id: id.clone(), request_ids: [a.id.clone()], method: "cash", amount_vnd: 1 }
+    assert confirm_err(db, dir, retry) == Option<PrintError>.Some(PrintError.Conflict)
+    let count_rows = db.query("SELECT count(*) FROM print_payments", [])?
+    assert count_rows.len() == 1u64
+    let count = match count_rows[0].get(0) {
+        sqlite.Value.Integer(v) => v,
+        _ => -1,
+    }
+    assert count == 1
+    let discard_err = try {
+        print_discard(db, a.id.clone())?
+        false
+    } catch {
+        e => e == PrintError.Conflict,
+    }
+    assert discard_err
+    }
+}
+
+test "print HTTP guest and staff routes" {
+    provide { std.sys.Host, std.mem.Arena, sqlite.Sqlite } {
+    let tmp = std.test.TempDir.with_prefix("print-http")?
+    defer tmp.close_quiet()
+    let dir = tmp.path()
+    let db = init_queue(dir)?
+    defer sqlite.Db.close(move db)
+    let (id, token) = issue(db, dir, "iota")?
+
+    let list_path = "/api/sessions/${token}/print-requests"
+    let req = build_request("GET", list_path, "", Vec.new())?
+    let res = print_request(mut req, db, dir, true)
+    assert res.status == 200u16 && print_response_text(res) == "[]\n"
+
+    let json = r#"{"kind":"original"}"#
+    let req2 = build_request("POST", list_path, "Content-Type: application/json\r\n", std.bytes.of_str(json))?
+    let res2 = print_request(mut req2, db, dir, true)
+    assert res2.status == 201u16
+    let created = std.json.decode<PrintRequest>(print_response_text(res2))?
+    assert created.kind == "original" && created.status == "waiting" && created.session_id == ""
+
+    let req3 = build_request("POST", list_path, "Content-Type: application/json\r\n", std.bytes.of_str(json))?
+    let res3 = print_request(mut req3, db, dir, true)
+    assert res3.status == 200u16
+
+    let req4 = build_request("POST", list_path, "Content-Type: text/plain\r\n", std.bytes.of_str("x"))?
+    let res4 = print_request(mut req4, db, dir, true)
+    assert res4.status == 415u16 && print_response_text(res4) == "Unsupported format\n"
+
+    let settings = "/api/staff/print-settings"
+    let req5 = build_request("GET", settings, "", Vec.new())?
+    let res5 = print_request(mut req5, db, dir, false)
+    assert res5.status == 200u16 && print_response_text(res5) == "{\"accepting\":true}\n"
+
+    let off = r#"{"accepting":false}"#
+    let req6 = build_request("PUT", settings, "Content-Type: application/json\r\n", std.bytes.of_str(off))?
+    let res6 = print_request(mut req6, db, dir, false)
+    assert res6.status == 200u16 && print_response_text(res6) == "{\"accepting\":false}\n"
+    assert !print_accepting(db)?
+    let req7 = build_request("PUT", settings, "Content-Type: application/json\r\n", std.bytes.of_str(r#"{"accepting":true}"#))?
+    let _ = print_request(mut req7, db, dir, false)
+    assert print_accepting(db)?
+
+    let payment = PrintPayment {
+        confirmation_id: "p-http",
+        session_id: id.clone(),
+        request_ids: [created.id.clone()],
+        method: "cash",
+        amount_vnd: 30000,
+    }
+    let pay_json = std.json.encode(payment)
+    let req8 = build_request("POST", "/api/staff/print-payments", "Content-Type: application/json\r\n", std.bytes.of_str(pay_json))?
+    let res8 = print_request(mut req8, db, dir, false)
+    assert res8.status == 200u16
+    let approval = std.json.decode<PrintApproval>(print_response_text(res8))?
+    assert approval.confirmation_id == "p-http" && approval.approved_ids.len() == 1u64
+
+    let deliver = "/api/staff/print-requests/${created.id}/deliver"
+    let req9 = build_request("POST", deliver, "", Vec.new())?
+    let res9 = print_request(mut req9, db, dir, false)
+    assert res9.status == 204u16
+
+    let req10 = build_request("GET", "/api/staff/print-requests", "", Vec.new())?
+    let res10 = print_request(mut req10, db, dir, false)
+    let staff_list = std.json.decode<Vec<PrintRequest>>(print_response_text(res10))?
+    assert staff_list.len() == 1u64
+    let row = staff_list[0].clone()
+    assert row.session_id == id && row.delivered_at.len() > 0u64
+    assert row.payment is .Some(_)
+
+    let download = "/api/staff/print-requests/${created.id}/download"
+    let req11 = build_request("GET", download, "", Vec.new())?
+    let res11 = print_request(mut req11, db, dir, false)
+    assert res11.status == 200u16 && res11.content_type == "image/jpeg"
+    assert res11.header("Content-Disposition") == Option<str>.Some("attachment; filename=RBS-print-${id_prefix(created.id)}.jpg")
+    let downloaded = response_bytes(res11)
+    let expected = jpeg(11)?
+    assert downloaded.len() == expected.len()
+
+    let jpg = jpeg(77)?
+    let jpg_len = jpg.len()
+    let req12 = build_request("POST", list_path, "Content-Type: image/jpeg\r\n", jpg)?
+    let res12 = print_request(mut req12, db, dir, true)
+    assert res12.status == 201u16
+    let sticker = std.json.decode<PrintRequest>(print_response_text(res12))?
+    let preview = "/api/staff/print-requests/${sticker.id}/preview"
+    let req13 = build_request("GET", preview, "", Vec.new())?
+    let res13 = print_request(mut req13, db, dir, false)
+    assert res13.status == 200u16 && response_bytes(res13).len() == jpg_len
+    let discard = "/api/staff/print-requests/${sticker.id}/discard"
+    let req14 = build_request("POST", discard, "", Vec.new())?
+    let res14 = print_request(mut req14, db, dir, false)
+    assert res14.status == 204u16
+    let req15 = build_request("GET", preview, "", Vec.new())?
+    let res15 = print_request(mut req15, db, dir, false)
+    assert res15.status == 404u16
+
+    let req16 = build_request("GET", list_path, "", Vec.new())?
+    let res16 = print_request(mut req16, db, dir, true)
+    let guest_list = std.json.decode<Vec<PrintRequest>>(print_response_text(res16))?
+    assert guest_list.len() == 2u64
+    let guest_row = guest_list[0].clone()
+    assert guest_row.session_id == "" && guest_row.delivered_at == "" && guest_row.payment is .None && guest_row.status == "approved"
+    }
+}

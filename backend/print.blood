@@ -1,0 +1,462 @@
+/// Print requests, settings, payments and delivery queue.
+/// Port of internal/printrequests over the shared sqlite.Db adapter.
+namespace booth
+
+priv const WINDOW_NS: i64 = 604_800_000_000_000i64
+priv const MAX_PIXELS: u64 = 12_000_000u64
+
+@derive(std.Eq, std.Show)
+pub enum PrintError {
+    Unavailable,
+    Conflict,
+    Invalid,
+    InvalidJpeg,
+    TooLarge,
+    Db(str),
+    Io,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct PrintReceipt {
+    pub confirmation_id: str = ""
+    pub method: str = ""
+    pub amount_vnd: i64 = 0
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct PrintRequest {
+    pub id: str = ""
+    @std.Json(omit_empty: true)
+    pub session_id: str = ""
+    pub kind: str = ""
+    pub status: str = ""
+    @std.Json(omit_empty: true)
+    pub payment: Option<PrintReceipt> = .None
+    @std.Json(omit_empty: true)
+    pub delivered_at: str = ""
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields: true)
+pub struct PrintPayment {
+    pub confirmation_id: str = ""
+    pub session_id: str = ""
+    pub request_ids: Vec<str> = []
+    pub method: str = ""
+    pub amount_vnd: i64 = 0
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct PrintApproval {
+    pub confirmation_id: str = ""
+    pub approved_ids: Vec<str> = []
+}
+
+priv const SCHEMA_STMTS: [str; 5] = [
+    "CREATE TABLE IF NOT EXISTS print_settings (id INTEGER PRIMARY KEY CHECK(id=1), accepting INTEGER NOT NULL CHECK(accepting IN (0,1)))",
+    "INSERT OR IGNORE INTO print_settings(id,accepting) VALUES(1,0)",
+    "CREATE TABLE IF NOT EXISTS print_deliveries (request_id TEXT PRIMARY KEY REFERENCES print_requests(id), delivered_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))",
+    "CREATE TABLE IF NOT EXISTS print_payments (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id), selection TEXT NOT NULL, method TEXT NOT NULL CHECK(method IN ('cash','transfer')), amount_vnd INTEGER NOT NULL CHECK(amount_vnd > 0))",
+    "CREATE TABLE IF NOT EXISTS print_requests (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id), kind TEXT NOT NULL CHECK(kind IN ('original','sticker')), digest TEXT NOT NULL, jpeg BLOB, status TEXT NOT NULL DEFAULT 'waiting' CHECK(status IN ('waiting','approved','discarded')), payment_id TEXT REFERENCES print_payments(id), CHECK((status='approved') = (payment_id IS NOT NULL)), UNIQUE(session_id,kind,digest))",
+]
+
+priv fn q(db: sqlite.Db, sql: str, params: [sqlite.Value]) -> Vec<sqlite.Row> needs { sqlite.Sqlite } fails { PrintError } {
+    try {
+        db.query(sql, params)?
+    } catch {
+        e => fail PrintError.Db(std.text.show(e)),
+    }
+}
+
+priv fn x(db: sqlite.Db, sql: str, params: [sqlite.Value]) -> u64 needs { sqlite.Sqlite } fails { PrintError } {
+    try {
+        db.execute(sql, params)?
+    } catch {
+        e => fail PrintError.Db(std.text.show(e)),
+    }
+}
+
+priv fn rollback_quiet(db: sqlite.Db) needs { sqlite.Sqlite } {
+    try {
+        let _ = db.rollback()?
+    } catch {
+        _ => (),
+    }
+}
+
+pub fn print_init(db: sqlite.Db) -> () needs { sqlite.Sqlite } fails { PrintError } {
+    for stmt in SCHEMA_STMTS {
+        let _ = x(db, stmt, [])?
+    }
+}
+
+pub fn print_valid_after() -> i64 needs { std.sys.Clock } {
+    std.time.wall_ns() - WINDOW_NS
+}
+
+pub fn print_digest(data: [u8]) -> str {
+    std.enc.hex_32(std.crypto.sha256(data))
+}
+
+priv fn jpeg_ok(data: [u8]) -> bool {
+    let caps = image.Caps { max_pixels: MAX_PIXELS, max_chunks: image.DEFAULT_MAX_CHUNKS }
+    try {
+        let h = image.inspect(data, caps)?
+        if h.format != image.Format.Jpeg || h.w < 1u32 || h.h < 1u32 {
+            false
+        } else {
+            let _img = image.decode(data, caps)?
+            true
+        }
+    } catch {
+        _ => false,
+    }
+}
+
+pub fn print_validate_jpeg(data: [u8]) -> () fails { PrintError } {
+    if data.len() == 0u64 || data.len() > MAX_JPEG_BYTES {
+        fail PrintError.InvalidJpeg
+    }
+    if !jpeg_ok(data) {
+        fail PrintError.InvalidJpeg
+    }
+}
+
+priv fn row_text(row: sqlite.Row, col: u64) -> str {
+    match row.get(col) {
+        sqlite.Value.Text(s) => s,
+        _ => "",
+    }
+}
+
+priv fn row_int(row: sqlite.Row, col: u64) -> i64 {
+    match row.get(col) {
+        sqlite.Value.Integer(n) => n,
+        _ => 0,
+    }
+}
+
+priv fn new_id() -> str needs { std.sys.Random } fails { PrintError } {
+    let raw: Vec<u8> = try {
+        std.sys.Random.bytes(16u64)?
+    } catch {
+        _ => fail PrintError.Io,
+    }
+    std.enc.base32_str(raw.view_of(), .StandardNoPad)
+}
+
+priv fn print_load_file(dir: str, id: str, digest: str) -> Vec<u8> needs { std.sys.Fs } fails { PrintError } {
+    let path = std.path.join(dir, "${id}.jpg")
+    let bytes: std.bytes.Bytes = try {
+        std.sys.Fs.read_regular_bounded(path, MAX_JPEG_BYTES + 1u64)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            match kind {
+                .NotFound | .Invalid => fail PrintError.Unavailable,
+                _ => fail PrintError.Io,
+            }
+        },
+    }
+    if bytes.len() > MAX_JPEG_BYTES {
+        fail PrintError.Unavailable
+    }
+    if print_digest(bytes.view_of()) != digest {
+        fail PrintError.Unavailable
+    }
+    bytes.into_vec()
+}
+
+priv fn load_asset(db: sqlite.Db, dir: str, id: str) -> (str, Vec<u8>) needs { std.sys.Fs, sqlite.Sqlite } fails { PrintError } {
+    let rows = q(db, "SELECT digest FROM sessions WHERE id=? AND state='ready'", [sqlite.Value.Text(id.clone())])?
+    if rows.len() == 0u64 {
+        fail PrintError.Unavailable
+    }
+    let digest = row_text(rows[0], 0)
+    let data = print_load_file(dir, id, digest)?
+    (id.clone(), move data)
+}
+
+priv fn resolve_token(db: sqlite.Db, dir: str, token: str) -> (str, Vec<u8>) needs { std.sys.Clock, std.sys.Fs, sqlite.Sqlite } fails { PrintError } {
+    let valid = print_valid_after()
+    let rows = q(db, "SELECT id,digest FROM sessions WHERE token=? AND state='ready' AND issued_at>?", [
+        sqlite.Value.Text(token.clone()),
+        sqlite.Value.Integer(valid),
+    ])?
+    if rows.len() == 0u64 {
+        fail PrintError.Unavailable
+    }
+    let id = row_text(rows[0], 0)
+    let digest = row_text(rows[0], 1)
+    let data = print_load_file(dir, id, digest)?
+    (id, move data)
+}
+
+pub fn print_accepting(db: sqlite.Db) -> bool needs { sqlite.Sqlite } fails { PrintError } {
+    let rows = q(db, "SELECT accepting FROM print_settings WHERE id=1", [])?
+    if rows.len() == 0u64 {
+        fail PrintError.Db("print_settings row missing")
+    }
+    row_int(rows[0], 0) != 0
+}
+
+pub fn print_set_accepting(db: sqlite.Db, accepting: bool) -> () needs { sqlite.Sqlite } fails { PrintError } {
+    let flag: i64 = if accepting { 1 } else { 0 }
+    let _ = x(db, "UPDATE print_settings SET accepting=? WHERE id=1", [sqlite.Value.Integer(flag)])?
+}
+
+pub fn print_add(db: sqlite.Db, dir: str, token: str, data: Option<Vec<u8>>) -> (PrintRequest, bool) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, sqlite.Sqlite } fails { PrintError } {
+    let (sid, _original) = resolve_token(db, dir, token)?
+    let kind = "original"
+    let digest = ""
+    let jpeg_param: sqlite.Value = sqlite.Value.Null
+    match data {
+        .Some(bytes) => {
+            print_validate_jpeg(bytes.view_of())?
+            kind = "sticker"
+            digest = print_digest(bytes.view_of())
+            jpeg_param = sqlite.Value.Blob(bytes.clone())
+        },
+        .None => {}
+    }
+    let valid = print_valid_after()
+    x(db, "BEGIN", [])?
+    errdefer rollback_quiet(db)
+    let settings = q(db, "SELECT accepting FROM print_settings WHERE id=1", [])?
+    if settings.len() == 0u64 {
+        fail PrintError.Db("print_settings row missing")
+    }
+    if row_int(settings[0], 0) == 0 {
+        fail PrintError.Conflict
+    }
+    let sessions = q(db, "SELECT id FROM sessions WHERE id=? AND token=? AND issued_at>?", [
+        sqlite.Value.Text(sid.clone()),
+        sqlite.Value.Text(token.clone()),
+        sqlite.Value.Integer(valid),
+    ])?
+    if sessions.len() == 0u64 {
+        fail PrintError.Unavailable
+    }
+    let fresh_id = new_id()?
+    let inserted = x(db, "INSERT INTO print_requests(id,session_id,kind,digest,jpeg) VALUES (?,?,?,?,?) ON CONFLICT(session_id,kind,digest) DO NOTHING", [
+        sqlite.Value.Text(fresh_id),
+        sqlite.Value.Text(sid.clone()),
+        sqlite.Value.Text(kind.clone()),
+        sqlite.Value.Text(digest.clone()),
+        jpeg_param,
+    ])?
+    let rows = q(db, "SELECT id,kind,status FROM print_requests WHERE session_id=? AND kind=? AND digest=?", [
+        sqlite.Value.Text(sid.clone()),
+        sqlite.Value.Text(kind.clone()),
+        sqlite.Value.Text(digest.clone()),
+    ])?
+    if rows.len() == 0u64 {
+        fail PrintError.Db("print request row missing")
+    }
+    let r = PrintRequest {
+        id: row_text(rows[0], 0),
+        kind: row_text(rows[0], 1),
+        status: row_text(rows[0], 2),
+    }
+    let _ = x(db, "COMMIT", [])?
+    (r, inserted == 1u64)
+}
+
+priv const LIST_COLUMNS: str = "SELECT p.id,p.session_id,p.kind,p.status,COALESCE(pay.id,''),COALESCE(pay.method,''),COALESCE(pay.amount_vnd,0),COALESCE(d.delivered_at,'') FROM print_requests p JOIN sessions s ON p.session_id=s.id AND s.token IS NOT NULL AND s.issued_at>? LEFT JOIN print_payments pay ON pay.id=p.payment_id LEFT JOIN print_deliveries d ON d.request_id=p.id "
+
+priv fn request_from_row(row: sqlite.Row, staff: bool) -> PrintRequest {
+    let r = PrintRequest {
+        id: row_text(row, 0),
+        session_id: row_text(row, 1),
+        kind: row_text(row, 2),
+        status: row_text(row, 3),
+    }
+    let payment_id = row_text(row, 4)
+    let method = row_text(row, 5)
+    let amount = row_int(row, 6)
+    let delivered = row_text(row, 7)
+    if !staff {
+        r.session_id = ""
+        r.delivered_at = ""
+        r.payment = .None
+    } else {
+        r.delivered_at = delivered
+        if payment_id.len() > 0u64 {
+            r.payment = .Some(PrintReceipt { confirmation_id: payment_id, method: method, amount_vnd: amount })
+        }
+    }
+    r
+}
+
+pub fn print_for_guest(db: sqlite.Db, dir: str, token: str) -> Vec<PrintRequest> needs { std.sys.Clock, std.sys.Fs, sqlite.Sqlite } fails { PrintError } {
+    let (sid, _original) = resolve_token(db, dir, token)?
+    let valid = print_valid_after()
+    let rows = q(db, "${LIST_COLUMNS}WHERE p.session_id=? AND s.token=? ORDER BY p.rowid", [
+        sqlite.Value.Integer(valid),
+        sqlite.Value.Text(sid),
+        sqlite.Value.Text(token.clone()),
+    ])?
+    let list: Vec<PrintRequest> = Vec.with_capacity(rows.len())
+    for row in move rows {
+        list.push(request_from_row(row, false))
+    }
+    list
+}
+
+pub fn print_for_staff(db: sqlite.Db) -> Vec<PrintRequest> needs { std.sys.Clock, sqlite.Sqlite } fails { PrintError } {
+    let valid = print_valid_after()
+    let rows = q(db, "${LIST_COLUMNS}ORDER BY p.rowid", [sqlite.Value.Integer(valid)])?
+    let list: Vec<PrintRequest> = Vec.with_capacity(rows.len())
+    for row in move rows {
+        list.push(request_from_row(row, true))
+    }
+    list
+}
+
+pub fn print_confirm(db: sqlite.Db, dir: str, p: PrintPayment) -> PrintApproval needs { std.sys.Clock, std.sys.Fs, sqlite.Sqlite } fails { PrintError } {
+    if p.confirmation_id.len() == 0u64 || p.confirmation_id.len() > 128u64 || p.session_id.len() == 0u64
+        || p.amount_vnd <= 0i64 || (p.method != "cash" && p.method != "transfer")
+        || p.request_ids.len() == 0u64 || p.request_ids.len() > 100u64 {
+        fail PrintError.Invalid
+    }
+    let ids = p.request_ids.clone()
+    ids.sort()
+    for i in 0..ids.len() {
+        let id = ids[i]
+        if id.len() == 0u64 || id.contains(",") || (i > 0u64 && id == ids[i - 1u64]) {
+            fail PrintError.Invalid
+        }
+    }
+    let selection = ""
+    for i in 0..ids.len() {
+        if i > 0u64 {
+            selection.push(",")
+        }
+        selection.push(ids[i])
+    }
+    let original_err: Option<PrintError> = try {
+        let _ = load_asset(db, dir, p.session_id.clone())?
+        Option<PrintError>.None
+    } catch {
+        e => Option<PrintError>.Some(e),
+    }
+    x(db, "BEGIN", [])?
+    errdefer rollback_quiet(db)
+    let existing = q(db, "SELECT session_id,selection,method,amount_vnd FROM print_payments WHERE id=?", [
+        sqlite.Value.Text(p.confirmation_id.clone()),
+    ])?
+    if existing.len() > 0u64 {
+        let sid = row_text(existing[0], 0)
+        let old = row_text(existing[0], 1)
+        let method = row_text(existing[0], 2)
+        let amount = row_int(existing[0], 3)
+        if sid != p.session_id || old != selection || method != p.method || amount != p.amount_vnd {
+            fail PrintError.Conflict
+        }
+        rollback_quiet(db)
+        return PrintApproval { confirmation_id: p.confirmation_id.clone(), approved_ids: ids }
+    }
+    let valid = print_valid_after()
+    let session_rows = q(db, "SELECT id FROM sessions WHERE id=? AND token IS NOT NULL AND issued_at>?", [
+        sqlite.Value.Text(p.session_id.clone()),
+        sqlite.Value.Integer(valid),
+    ])?
+    if session_rows.len() == 0u64 {
+        fail PrintError.Unavailable
+    }
+    let _ = x(db, "INSERT INTO print_payments VALUES (?,?,?,?,?)", [
+        sqlite.Value.Text(p.confirmation_id.clone()),
+        sqlite.Value.Text(p.session_id.clone()),
+        sqlite.Value.Text(selection.clone()),
+        sqlite.Value.Text(p.method.clone()),
+        sqlite.Value.Integer(p.amount_vnd),
+    ])?
+    for i in 0..ids.len() {
+        let id = ids[i]
+        let kind_rows = q(db, "SELECT kind FROM print_requests WHERE id=? AND session_id=? AND status='waiting'", [
+            sqlite.Value.Text(id.clone()),
+            sqlite.Value.Text(p.session_id.clone()),
+        ])?
+        if kind_rows.len() == 0u64 {
+            fail PrintError.Conflict
+        }
+        let kind = row_text(kind_rows[0], 0)
+        if kind == "original" {
+            if original_err is .Some(e) {
+                fail e.clone()
+            }
+        }
+        let n = x(db, "UPDATE print_requests SET status='approved',payment_id=? WHERE id=? AND session_id=? AND status='waiting'", [
+            sqlite.Value.Text(p.confirmation_id.clone()),
+            sqlite.Value.Text(id.clone()),
+            sqlite.Value.Text(p.session_id.clone()),
+        ])?
+        if n != 1u64 {
+            fail PrintError.Conflict
+        }
+    }
+    let _ = x(db, "COMMIT", [])?
+    PrintApproval { confirmation_id: p.confirmation_id.clone(), approved_ids: ids }
+}
+
+pub fn print_discard(db: sqlite.Db, id: str) -> () needs { std.sys.Clock, sqlite.Sqlite } fails { PrintError } {
+    let valid = print_valid_after()
+    let n = x(db, "UPDATE print_requests SET status='discarded' WHERE id=? AND status='waiting' AND session_id IN (SELECT id FROM sessions WHERE token IS NOT NULL AND issued_at>?)", [
+        sqlite.Value.Text(id.clone()),
+        sqlite.Value.Integer(valid),
+    ])?
+    if n != 1u64 {
+        fail PrintError.Conflict
+    }
+}
+
+/// Deliver records physical inspection and handoff, never dispatches a printer.
+pub fn print_deliver(db: sqlite.Db, id: str) -> () needs { std.sys.Clock, sqlite.Sqlite } fails { PrintError } {
+    let valid = print_valid_after()
+    let n = x(db, "INSERT OR IGNORE INTO print_deliveries(request_id) SELECT p.id FROM print_requests p JOIN sessions s ON s.id=p.session_id WHERE p.id=? AND p.status='approved' AND s.token IS NOT NULL AND s.issued_at>?", [
+        sqlite.Value.Text(id.clone()),
+        sqlite.Value.Integer(valid),
+    ])?
+    if n == 0u64 {
+        let rows = q(db, "SELECT EXISTS(SELECT 1 FROM print_deliveries WHERE request_id=?)", [
+            sqlite.Value.Text(id.clone()),
+        ])?
+        if rows.len() == 0u64 || row_int(rows[0], 0) == 0 {
+            fail PrintError.Conflict
+        }
+    }
+}
+
+pub fn print_download(db: sqlite.Db, dir: str, id: str) -> Vec<u8> needs { std.sys.Clock, std.sys.Fs, sqlite.Sqlite } fails { PrintError } {
+    let rows = q(db, "SELECT EXISTS(SELECT 1 FROM print_requests WHERE id=? AND status='approved')", [
+        sqlite.Value.Text(id.clone()),
+    ])?
+    if rows.len() == 0u64 || row_int(rows[0], 0) == 0 {
+        fail PrintError.Conflict
+    }
+    print_preview(db, dir, id)?
+}
+
+pub fn print_preview(db: sqlite.Db, dir: str, id: str) -> Vec<u8> needs { std.sys.Clock, std.sys.Fs, sqlite.Sqlite } fails { PrintError } {
+    let valid = print_valid_after()
+    let rows = q(db, "SELECT p.session_id,p.kind,p.jpeg FROM print_requests p JOIN sessions s ON p.session_id=s.id WHERE p.id=? AND p.status!='discarded' AND s.token IS NOT NULL AND s.issued_at>?", [
+        sqlite.Value.Text(id.clone()),
+        sqlite.Value.Integer(valid),
+    ])?
+    if rows.len() == 0u64 {
+        fail PrintError.Unavailable
+    }
+    let sid = row_text(rows[0], 0)
+    let kind = row_text(rows[0], 1)
+    let data: Vec<u8> = match rows[0].get(2) {
+        sqlite.Value.Blob(b) => b,
+        _ => Vec.new(),
+    }
+    if kind == "sticker" {
+        return data
+    }
+    let (_, original) = load_asset(db, dir, sid)?
+    original
+}

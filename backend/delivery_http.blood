@@ -1,0 +1,235 @@
+/// HTTP delivery handlers: issue/revoke/reissue, pickup image/info, and session endpoints.
+/// Port of internal/httpapp/routes.go delivery/session handlers.
+namespace booth
+
+@derive(std.Json)
+priv struct DeliveryNewSessionReply {
+    id: str,
+}
+
+@derive(std.Json)
+priv struct DeliveryIssueReply {
+    url: str,
+    @std.Json(rename: "expiresAt") expires_at: str,
+    qr: str,
+}
+
+@derive(std.Json)
+priv struct DeliverySessionSummaryReply {
+    id: str,
+    status: str,
+    @std.Json(rename: "expiresAt") expires_at: str,
+}
+
+@derive(std.Json)
+priv struct DeliveryPickupInfoReply {
+    @std.Json(rename: "expiresAt") expires_at: str,
+    @std.Json(rename: "printAccepting") print_accepting: bool,
+    @std.Json(rename: "printAvailable") print_available: bool,
+    reference: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct DeliveryReissueBody {
+    @std.Json(default: true) operation: str,
+}
+
+priv fn delivery_error_response(status: u16, message: str) -> http.Response {
+    http.Response.text(status, "${message}\n")
+        .with_content_type("text/plain; charset=utf-8")
+        .with_header("X-Content-Type-Options", "nosniff")
+}
+
+priv fn delivery_json_response(status: u16, body: str) -> http.Response {
+    http.Response {
+        status,
+        content_type: "application/json",
+        headers: "",
+        body: http.Body.Text("${body}\n"),
+    }
+}
+
+priv fn delivery_jpeg_response(move jpeg: Vec<u8>) -> http.Response {
+    http.Response {
+        status: 200u16,
+        content_type: "image/jpeg",
+        headers: "",
+        body: http.Body.Bytes(jpeg),
+    }
+}
+
+priv fn delivery_format_time(ns: i64) -> str {
+    std.time.format_rfc3339(std.time.Timestamp { ns })
+}
+
+priv fn delivery_media_type(req: http.Request) -> str {
+    let raw: str = match req.header("Content-Type") {
+        .Some(v) => v,
+        .None => return "",
+    }
+    let end: u64 = std.text.find_byte_in(raw, 0u64, raw.len, 59u8)
+    let head: str = raw[0..end].trim()
+    let out: str = ""
+    for i in 0..head.len {
+        let b: u8 = head.byte(i)
+        out.push_byte(if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b })
+    }
+    out
+}
+
+priv fn delivery_is_get(req: http.Request) -> bool {
+    req.method() is http.Method.Get || req.method() is http.Method.Head
+}
+
+priv fn delivery_method_not_allowed(allow: str) -> http.Response {
+    delivery_error_response(405u16, "Method Not Allowed").with_header("Allow", allow)
+}
+
+priv fn delivery_issue_response(record: DeliveryRecord, public_origin: str) -> http.Response needs { qr.Qr, std.Unsafe } fails { std.Malformed } {
+    let link: str = "${public_origin}/p/${record.token}"
+    let png = qr.encode_png(link)?
+    let qr_text: str = std.enc.base64_str(png.view_of(), .Standard)
+    let payload: DeliveryIssueReply = DeliveryIssueReply {
+        url: link,
+        expires_at: delivery_format_time(record.expires_at_ns),
+        qr: qr_text,
+    }
+    delivery_json_response(200u16, std.json.encode<DeliveryIssueReply>(payload))
+}
+
+priv fn delivery_route_guest(mut req: http.Request, db: sqlite.Db, dir: str, now_ns: i64) -> http.Response needs { std.sys.Fs, sqlite.Sqlite } fails { DeliveryError, sqlite.Error, std.sys.IoError } {
+    let raw_path: [u8] = req.path()
+    let path: str = try {
+        std.bytes.to_str(raw_path)?
+    } catch {
+        std.Malformed { .. } => return delivery_error_response(404u16, "404 page not found"),
+    }
+    let parts: Vec<str> = path.split("/")
+    if parts.len() == 4u64 && parts[1] == "p" && (parts[3] == "image" || parts[3] == "download") {
+        if !delivery_is_get(req) { return delivery_method_not_allowed("GET, HEAD") }
+        let token: str = parts[2].clone()
+        let asset: DeliveryAsset = delivery_resolve(db, dir, token, now_ns)?
+        let response: http.Response = delivery_jpeg_response(move asset.jpeg)
+        if parts[3] == "download" {
+            response = response.with_header("Content-Disposition", "attachment; filename=\"RBS-photobooth.jpg\"")
+        }
+        return response
+    }
+    if parts.len() == 4u64 && parts[1] == "api" && parts[2] == "pickup" {
+        if !delivery_is_get(req) { return delivery_method_not_allowed("GET, HEAD") }
+        let token: str = parts[3].clone()
+        let asset: DeliveryAsset = delivery_resolve(db, dir, token, now_ns)?
+        let expires_ns: i64 = delivery_pickup_expiry(db, token, now_ns)?
+        let reference: str = if asset.session_id.len() >= 8u64 { asset.session_id[0..8].clone() } else { asset.session_id.clone() }
+        let payload: DeliveryPickupInfoReply = DeliveryPickupInfoReply {
+            expires_at: delivery_format_time(expires_ns),
+            print_accepting: false,
+            print_available: false,
+            reference,
+        }
+        return delivery_json_response(200u16, std.json.encode<DeliveryPickupInfoReply>(payload))
+    }
+    delivery_error_response(404u16, "404 page not found")
+}
+
+priv fn delivery_route_operator(mut req: http.Request, db: sqlite.Db, dir: str, public_origin: str, now_ns: i64) -> http.Response needs { std.sys.Fs, std.sys.Random, sqlite.Sqlite, qr.Qr, std.Unsafe } fails { DeliveryError, sqlite.Error, std.sys.IoError, std.os.Errno, std.Malformed } {
+    let raw_path: [u8] = req.path()
+    let path: str = try {
+        std.bytes.to_str(raw_path)?
+    } catch {
+        std.Malformed { .. } => return delivery_error_response(404u16, "404 page not found"),
+    }
+    let parts: Vec<str> = path.split("/")
+
+    if parts.len() == 4u64 && parts[1] == "api" && parts[2] == "booth" && parts[3] == "sessions" {
+        if !(req.method() is http.Method.Post) { return delivery_method_not_allowed("POST") }
+        let id: str = delivery_new_session(db)?
+        let payload: DeliveryNewSessionReply = DeliveryNewSessionReply { id }
+        return delivery_json_response(201u16, std.json.encode<DeliveryNewSessionReply>(payload))
+    }
+    if parts.len() == 6u64 && parts[1] == "api" && parts[2] == "booth" && parts[3] == "sessions" {
+        let id: str = parts[4].clone()
+        if parts[5] == "photo" {
+            if !(req.method() is http.Method.Put) { return delivery_method_not_allowed("PUT") }
+            if delivery_is_draft(db, id)? { fail DeliveryError.Conflict }
+            if delivery_media_type(req) != "image/jpeg" { fail DeliveryError.InvalidJPEG }
+            let body: [u8] = req.body_bytes()
+            if body.len() > DELIVERY_MAX_JPEG_BYTES { fail DeliveryError.TooLarge }
+            if body.len() == 0u64 { fail DeliveryError.InvalidJPEG }
+            let owned: Vec<u8> = body.to_vec()
+            let _asset: DeliveryAsset = delivery_save(db, dir, id, move owned, now_ns)?
+            return http.Response.no_content()
+        }
+        if parts[5] == "issue" {
+            if !(req.method() is http.Method.Post) { return delivery_method_not_allowed("POST") }
+            if delivery_is_draft(db, id)? { fail DeliveryError.Conflict }
+            let record: DeliveryRecord = delivery_issue(db, dir, id, now_ns)?
+            return delivery_issue_response(record, public_origin)?
+        }
+    }
+    if parts.len() == 4u64 && parts[1] == "api" && parts[2] == "staff" && parts[3] == "sessions" {
+        if !delivery_is_get(req) { return delivery_method_not_allowed("GET, HEAD") }
+        let summaries: Vec<DeliverySummary> = delivery_sessions(db, now_ns)?
+        let out: Vec<DeliverySessionSummaryReply> = Vec.with_capacity(summaries.len())
+        for summary in move summaries {
+            let expires: str = match summary.expires_at_ns {
+                .Some(ns) => delivery_format_time(ns),
+                .None => "0001-01-01T00:00:00Z",
+            }
+            out.push(DeliverySessionSummaryReply {
+                id: summary.id,
+                status: summary.status,
+                expires_at: expires,
+            })
+        }
+        return delivery_json_response(200u16, std.json.encode<Vec<DeliverySessionSummaryReply>>(out))
+    }
+    if parts.len() == 6u64 && parts[1] == "api" && parts[2] == "staff" && parts[3] == "sessions" {
+        let id: str = parts[4].clone()
+        if parts[5] == "revoke" {
+            if !(req.method() is http.Method.Post) { return delivery_method_not_allowed("POST") }
+            delivery_revoke(db, id)?
+            return http.Response.no_content()
+        }
+        if parts[5] == "reissue" {
+            if !(req.method() is http.Method.Post) { return delivery_method_not_allowed("POST") }
+            if delivery_media_type(req) != "application/json" { return delivery_error_response(415u16, "Expected JSON") }
+            let body: [u8] = req.body_bytes()
+            if body.len() > 16_384u64 { return delivery_error_response(400u16, "Invalid JSON") }
+            let decoded: Option<DeliveryReissueBody> = try {
+                .Some(std.json.decode_bytes<DeliveryReissueBody>(body)?)
+            } catch {
+                std.json.Bad { .. } => .None,
+            }
+            let payload: DeliveryReissueBody = match decoded {
+                .Some(v) => v,
+                .None => return delivery_error_response(400u16, "Invalid JSON"),
+            }
+            let record: DeliveryRecord = delivery_reissue(db, dir, id, payload.operation, now_ns)?
+            return delivery_issue_response(record, public_origin)?
+        }
+    }
+    delivery_error_response(404u16, "404 page not found")
+}
+
+/// Handles the delivery/session subset of routes.go against a request whose route/auth layer
+/// has already run. `guest` selects the guest pickup endpoints; otherwise operator/staff endpoints.
+pub fn delivery_request(mut req: http.Request, db: sqlite.Db, dir: str, public_origin: str, guest: bool) -> http.Response needs { std.sys.Fs, std.sys.Random, std.sys.Clock, sqlite.Sqlite, qr.Qr, std.Unsafe } {
+    let now_ns: i64 = std.sys.Clock.wall().ns
+    try {
+        delivery_ensure_schema(db)?
+        if guest {
+            delivery_route_guest(mut req, db, dir, now_ns)?
+        } else {
+            delivery_route_operator(mut req, db, dir, public_origin, now_ns)?
+        }
+    } catch {
+        DeliveryError.Unavailable => delivery_error_response(404u16, "Link hoặc ảnh không còn khả dụng."),
+        DeliveryError.Forbidden => delivery_error_response(403u16, "Forbidden"),
+        DeliveryError.Conflict => delivery_error_response(409u16, "Dữ liệu đã đổi. Kiểm tra lại trước khi tiếp tục."),
+        DeliveryError.InvalidJPEG => delivery_error_response(400u16, "Dữ liệu không hợp lệ."),
+        DeliveryError.TooLarge => delivery_error_response(413u16, "Ảnh vượt giới hạn dung lượng."),
+        _ => delivery_error_response(500u16, "Không thể hoàn tất. Thử lại sau."),
+    }
+}
